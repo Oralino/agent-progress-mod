@@ -2,6 +2,10 @@
 
 Owns: finished work and releases, newest first. Open work: [TASKS.md](TASKS.md).
 
+## 2026-11-28
+
+- **0.6.0**: Ollama routing. Modes Off (default), Subagents and Full; the `/ollama` command; an Ollama row and settings panel below the band (model picker, effort per role, context length, address, response speed, usage); routed agents show `Ollama <model>` in `/team` with no cost. Optional with Node 22.18+: `/model` picker rows and the Ollama app's default context. Rebuilt from scratch after studying how an existing mod behaves; no code copied.
+
 ## 2026-11-12
 
 - **0.5.0**: the band no longer depends on the lead remembering to report. The `progress` tool is always in the tool list (no ToolSearch), the system prompt guide says to report any task that edits files or takes more than a couple of tool calls, agents or not, and a safety net starts the band by itself after 3 unreported tool calls in a turn.

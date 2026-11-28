@@ -15,6 +15,16 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRun, Flow, Phase, PlannedTask, Tier } from '../types'
+import {
+  ollamaComplete,
+  ollamaCompose,
+  ollamaRow,
+  ollamaSpawn,
+  ollamaStart,
+  ollamaStep,
+  ollamaSubmit,
+  register as registerOllama,
+} from './ollama/register'
 
 const PANE = 'team-progress'
 const PROGRESS_TOOL = 'mcp__team-progress__progress'
@@ -23,13 +33,13 @@ const MAX_RUNS = 100
 const MAX_TASKS = 50
 
 // A shape tag declines state an older layout stored; bump it with the type.
-const flowAtom = atom({ plugin: 'team-progress', key: 'flow' } as const, null, { shape: 'flow-2' })
 const agentsAtom = atom({ plugin: 'team-progress', key: 'agents' } as const, [], { shape: 'agents-2' })
 const leadAtom = atom(
   { plugin: 'team-progress', key: 'lead' } as const,
   { model: '', tokens: 0, costUsd: 0 },
   { shape: 'lead-2' },
 )
+const flowAtom = atom({ plugin: 'team-progress', key: 'flow' } as const, null, { shape: 'flow-2' })
 const panelAtom = atom(
   { plugin: 'team-progress', key: 'panel' } as const,
   { isDoneCollapsed: false, autoOpenedFor: '' },
@@ -368,7 +378,7 @@ export function autoFlow(prompt: string): Flow {
 
 // ------------------------------------------------------------------ register
 
-export const register: Register = on => {
+export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
 
@@ -455,6 +465,8 @@ export const register: Register = on => {
       // No clock: elapsed times just stay still.
     }
 
+    await ollamaStart($)
+
     return started
   })
 
@@ -463,15 +475,17 @@ export const register: Register = on => {
     const composed = await next(e)
     const skip = e.traits.some(t => t === 'bare' || t === 'teammate' || t === 'analysis')
     if (skip) return composed
-    return { ...composed, sections: [...composed.sections, { id: 'team-progress:guide', text: LEAD_GUIDE, scope: 'session' }] }
+    const withGuide = { ...composed, sections: [...composed.sections, { id: 'team-progress:guide', text: LEAD_GUIDE, scope: 'session' as const }] }
+    return ollamaCompose($, e, withGuide)
   })
 
   // Safety net: if the lead works through several tool calls in a turn without
   // reporting, and no task is active, the band starts by itself.
-  on('prompt.submit', ($, e, next) => {
+  on('prompt.submit', async ($, e, next) => {
     turn.calls = 0
     turn.isReported = false
     turn.prompt = typeof e.text === 'string' ? e.text : ''
+    await ollamaSubmit($, e)
     return next(e)
   })
 
@@ -546,7 +560,7 @@ export const register: Register = on => {
     const type = roleOfType(e.subagentType)
     const isQuick = QUICK_TYPES.includes(type)
     const wantsSteps = !isQuick && !e.prompt.includes(STEP_TOOL)
-    const spawned = await next(wantsSteps ? { ...e, prompt: e.prompt + STEP_NOTE } : e)
+    const spawned = await ollamaSpawn($, wantsSteps ? { ...e, prompt: e.prompt + STEP_NOTE } : e, next)
 
     try {
       if (spawned.deny === undefined) {
@@ -575,7 +589,7 @@ export const register: Register = on => {
   }).catch(($, e, next) => next(e))
 
   on('turn.step', async function* ($, e, next) {
-    const result = yield* next(e)
+    const result = yield* ollamaStep($, e, next)
 
     try {
       const usage = result.usage
@@ -641,24 +655,17 @@ export const register: Register = on => {
       }
     }
 
-    return next(e)
+    return ollamaComplete($, e, next)
   })
 
   // ---------------------------------------------------------------------- UI
 
   on('ui.render', { component: 'AbovePrompt' }, async ($, e, next) => {
     const flow = await read($, flowAtom)
-    if (flow === null || e.props.hasSurvey) return next(e)
-
-    const runs = await read($, agentsAtom)
     const { Box, Text, Button } = $.ui.resolve(e)
-    const columns = e.props.bodyColumns
-    const color = flow.isFinished ? GOOD : ACCENT
-    const ratio = flowRatio(flow)
-    const track = bar(Math.max(6, Math.min(30, Math.round(columns / 6))), ratio)
-    const running = runs.filter(run => run.status === 'running').length
-    const count = runs.length + plannedOf(flow, runs).length
-    const teamLabel = running > 0 ? `Team ${running}/${count}` : `Team ×${count}`
+    // The Ollama rows sit right under the progress band, above other mods' rows.
+    const ollama = e.props.hasSurvey ? null : await ollamaRow($, e)
+    if (ollama === null && (flow === null || e.props.hasSurvey)) return next(e)
 
     let below = null
     try {
@@ -667,6 +674,25 @@ export const register: Register = on => {
     } catch {
       // Another mod's band failed; show ours alone.
     }
+
+    if (flow === null || e.props.hasSurvey) {
+      if (below === null) return ollama ?? next(e)
+      return (
+        <Box flexDirection="column">
+          {ollama}
+          {below}
+        </Box>
+      )
+    }
+
+    const runs = await read($, agentsAtom)
+    const columns = e.props.bodyColumns
+    const color = flow.isFinished ? GOOD : ACCENT
+    const ratio = flowRatio(flow)
+    const track = bar(Math.max(6, Math.min(30, Math.round(columns / 6))), ratio)
+    const running = runs.filter(run => run.status === 'running').length
+    const count = runs.length + plannedOf(flow, runs).length
+    const teamLabel = running > 0 ? `Team ${running}/${count}` : `Team ×${count}`
 
     const row = (
       <Box gap={1}>
@@ -683,11 +709,12 @@ export const register: Register = on => {
       </Box>
     )
 
-    if (below === null) return row
+    if (below === null && ollama === null) return row
 
     return (
       <Box flexDirection="column">
         {row}
+        {ollama}
         {below}
       </Box>
     )
@@ -705,7 +732,8 @@ export const register: Register = on => {
     const running = runs.filter(run => run.status === 'running').reverse()
     const finished = runs.filter(run => run.status !== 'running').reverse()
     const planned = plannedOf(flow, runs)
-    const team = runs.reduce((sum, run) => ({ tokens: sum.tokens + run.tokens, costUsd: sum.costUsd + run.costUsd }), {
+    // Ollama runs cost nothing here, so they stay out of the estimated total.
+    const team = runs.reduce((sum, run) => ({ tokens: sum.tokens + run.tokens, costUsd: sum.costUsd + (run.ollamaModel ? 0 : run.costUsd) }), {
       tokens: 0,
       costUsd: 0,
     })
@@ -733,14 +761,22 @@ export const register: Register = on => {
           <Text>
             {'  '}
             <Text color={roleColor}>{run.type}</Text>
-            <Text dimColor>{` · ${showModel(run.model)}`}</Text>
+            {run.ollamaModel ? (
+              <Text>
+                <Text dimColor>{' · '}</Text>
+                <Text color={ACCENT}>Ollama</Text>
+                <Text dimColor>{` ${run.ollamaModel}`}</Text>
+              </Text>
+            ) : (
+              <Text dimColor>{` · ${showModel(run.model)}`}</Text>
+            )}
           </Text>
           <Text>
             {'  '}
             {lit ? <Text color={barColor}>{track.filled}</Text> : null}
             <Text dimColor>{lit ? track.empty : `${track.filled}${track.empty}`}</Text>
             <Text dimColor>
-              {` ${steps}${showTokens(run.tokens)} tok · ≈${showCost(run.costUsd)} · ${showClock(elapsed)}`}
+              {` ${steps}${showTokens(run.tokens)} tok${run.ollamaModel ? '' : ` · ≈${showCost(run.costUsd)}`} · ${showClock(elapsed)}`}
             </Text>
           </Text>
         </Box>
@@ -755,7 +791,9 @@ export const register: Register = on => {
           </Text>
         )}
         <Text dimColor>
-          {`Lead ${showModel(lead.model)}: ${showTokens(lead.tokens)} tok ≈${showCost(lead.costUsd)} · Team: ${showTokens(team.tokens)} tok ≈${showCost(team.costUsd)}`}
+          {lead.ollamaModel
+            ? `Lead Ollama ${lead.ollamaModel}: ${showTokens(lead.tokens)} tok · Team: ${showTokens(team.tokens)} tok ≈${showCost(team.costUsd)}`
+            : `Lead ${showModel(lead.model)}: ${showTokens(lead.tokens)} tok ≈${showCost(lead.costUsd)} · Team: ${showTokens(team.tokens)} tok ≈${showCost(team.costUsd)}`}
         </Text>
         <Box height={1} />
         {runs.length === 0 && planned.length === 0 && <Text>No subagents yet.</Text>}
@@ -780,4 +818,7 @@ export const register: Register = on => {
       </Box>
     )
   })
+
+  // The Ollama routing hooks (a plugin has one hooks module, so they are added from here).
+  registerOllama(on, options)
 }

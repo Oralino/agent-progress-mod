@@ -15,9 +15,13 @@ Owns: stack, file layout, hooks, state, data flow, platform facts and known limi
 team-progress/
   .claude-plugin/plugin.json      name, version, license, "types"
   hooks/hooks.json                { "modules": ["./register.tsx"] }
-  hooks/register.tsx              the whole mod
-  types/index.d.ts                state contract (PluginState["team-progress"])
-  tests/team.test.tsx             tests
+  hooks/register.tsx              the band, the panel, the tools; calls into ollama/ from its hooks
+  hooks/ollama/                   Ollama routing (one file per concern, see below)
+  scripts/model-picker.mjs        adds/removes our rows in ~/.claude/settings.json modelPicker.options (Node 22.18+)
+  scripts/ollama-app-context.mjs  reads the Ollama app's default context length (node:sqlite, read only)
+  types/index.d.ts                state contract (PluginState["team-progress"]); it may not import, so the
+                                  Ollama shapes are written out again here: keep them in step with hooks/ollama/types.ts
+  tests/                          team.test.tsx, ollama-*.test.ts(x); scripts/*.test.mjs run with node --test
 docs/                             README screenshots
 ```
 
@@ -54,6 +58,26 @@ docs/                             README screenshots
 
 Cost is estimated per request from a price table (USD per million tokens: input, output, cache read; cache writes at 2x input), sourced from Anthropic's published prices. Haiku 5.5 requests over 100,000 prompt tokens use its higher rates.
 
+## Ollama routing
+
+The engine allows one hooks module per plugin and one unfiltered hook per event, so `register.tsx` keeps those hooks and calls the Ollama handlers (`ollamaStart`, `ollamaCompose`, `ollamaSubmit`, `ollamaStep`, `ollamaSpawn`, `ollamaComplete`) from them. `ollama/register.tsx` adds `session.end`, `command.run` (clear/new/branch/ollama), `classic.PostModelSwitch`, `config.describe` and `http.fetch`.
+
+| File | Owns |
+|---|---|
+| `types.ts` | shared shapes, `ExecutionDeps`, `OllamaActions`, store keys |
+| `address.ts` | `OLLAMA_HOST` parsing, origin checks, launcher detection |
+| `connection.ts` | saved address, `/api/show`, `/api/ps`, JSON calls (API key only to ollama.com) |
+| `catalog.ts`, `discovery.ts` | model names and labels; local + cloud discovery, 4 `/api/show` at a time, cached 5 min (30 s if incomplete) |
+| `prefs.ts` | per-chat mode/model/effort, defaults for new chats, Desktop chat alias |
+| `request.ts` | pure: request classification, body shaping, continuation rebuild |
+| `execution.ts` | per-loop routes, the `http.fetch` redirect, replay guard, failures, tok/s |
+| `window.ts`, `activity.ts`, `command.ts` | context length and `CLAUDE_CODE_MAX_CONTEXT_TOKENS`; worker rows and usage; `/ollama` |
+| `ui.tsx`, `menu.tsx` | the Ollama row and settings panel, drawn by the band hook below the band |
+
+How a request is routed: Ollama serves an Anthropic-compatible `POST /v1/messages`, so nothing is translated. `turn.step` (conversation, once per turn) and `agent.spawn` (worker, once per life) take a route from the chat's prefs. `http.fetch` sees the engine's Messages call, finds its loop from the `x-claude-code-agent-id` header, leaves auxiliary calls (classifiers, side queries, summaries) on Claude, and points a routed call at `${base}/v1/messages` with the Ollama model and the effort (`output_config.effort`) or thinking on/off. The engine streams and parses the reply as usual. When the engine sends only new messages (a `thread` continuation), the whole request is rebuilt from the last request (in memory, or the template saved in `$.store`) plus the last reply. A routed failure is denied with a notice and logged once to the transcript; it never goes to Claude.
+
+`$.store` keys start with `ollama:` (see `STORE` in `types.ts`). Atoms: `ollamaView`, `ollamaActivity`, `ollamaWindow`.
+
 ## Known limits
 
 - Agents with a `tools:` list in their frontmatter need `mcp__team-progress__step` added to report steps; a mod can't add tools to an agent.
@@ -63,3 +87,9 @@ Cost is estimated per request from a price table (USD per million tokens: input,
 - A subagent whose usage arrives before its spawn returns shows briefly as a grey "Subagent" row.
 - Costs are estimates, not billing data.
 - The early-access hooks API may change and break the mod.
+- Ollama routing relies on engine details that are not documented: the `x-claude-code-agent-id` and request-class headers, the billing block that marks a conversation request, and `thread` continuations. A Claude Code update can change them.
+- The context length chosen in the panel only sets `CLAUDE_CODE_MAX_CONTEXT_TOKENS` (when Claude Code compacts). It is not sent to Ollama, whose own context size stays as the server sets it.
+- After a restart, continuing a routed chat rebuilds the request from the saved template and the transcript; if they don't line up, the request is refused with a "history" error.
+- To rebuild continuations the mod keeps the system prompt and tool list of up to 8 recent loops in `$.store` (local to the machine).
+- Once Ollama answered a step, a second conversation request in that step is refused, not resent.
+- The `/model` picker rows need Node 22.18+ and are terminal only.

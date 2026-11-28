@@ -1,0 +1,340 @@
+import { expect, test } from 'claude-code/testing'
+
+import { makeExecution } from '../hooks/ollama/execution'
+import {
+  type Body,
+  failureText,
+  isAuxiliary,
+  isConversation,
+  rebuildContinuation,
+  sameModel,
+  shapeForOllama,
+  withoutUnsignedThinking,
+} from '../hooks/ollama/request'
+import type { ExecutionDeps, ModelInfo, Route } from '../hooks/ollama/types'
+
+const BILLING = { type: 'text', text: 'x-anthropic-billing-header: cc_version=1' }
+const INFO: ModelInfo = { name: 'llama3.1:8b', label: 'Ollama · llama3.1:8b', isCloud: false, efforts: ['low', 'high'], contextLength: 131072 }
+const THINKER: ModelInfo = { ...INFO, name: 'qwen3:8b', efforts: ['on', 'off'] }
+const TOOL = { name: 'Read', description: 'read', input_schema: { type: 'object' } }
+
+function conversation(extra: Partial<Body> = {}): Body {
+  return {
+    model: 'claude-sonnet-5-5',
+    system: [BILLING, { type: 'text', text: 'You are Claude Code.' }],
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'hi' }] }],
+    tools: [TOOL],
+    thinking: { type: 'adaptive' },
+    output_config: { effort: 'high' },
+    ...extra,
+  }
+}
+
+type Call = { url: string; init?: { method?: string; headers?: Record<string, string>; body?: unknown } }
+
+/** A stand-in for the engine's `next` at http.fetch: records what went down, answers `status`. */
+function fetchNext(calls: Call[], status = 200, origin = 'engine') {
+  const f = (e: Call) => {
+    calls.push(e)
+    return Promise.resolve({ value: { ok: status < 300, status, headers: {}, text: status < 300 ? '' : 'boom', isStreaming: true as const } })
+  }
+  return Object.assign(f, { origin: { plugin: origin, tier: 'core' }, signal: new AbortController().signal })
+}
+
+/** A stand-in for `next` at turn.step: streams one text chunk and returns a result with usage. */
+function stepNext() {
+  const result = {
+    turnId: 't1',
+    index: 0,
+    answer: 'ok',
+    toolUses: [],
+    stopReason: 'end_turn',
+    usage: { model: 'x', input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+  }
+  const f = () => {
+    let settle: (r: typeof result) => void = () => {}
+    const done = new Promise<typeof result>(r => (settle = r))
+    const gen = (async function* () {
+      yield { kind: 'text', index: 0, text: 'ok' }
+      settle(result)
+      return result
+    })()
+    return Object.assign(gen, { result: done })
+  }
+  return Object.assign(f, { origin: { plugin: 'engine', tier: 'core' }, signal: new AbortController().signal })
+}
+
+/** A hand-made `$` with just the services the core calls, backed by a plain map. */
+function services(history: unknown[] = []) {
+  const store = new Map<string, unknown>()
+  const logs: string[] = []
+  const $ = {
+    store: {
+      get: async (key: string) => store.get(key),
+      set: async (key: string, value: unknown) => void store.set(key, value),
+      delete: async (key: string) => void store.delete(key),
+    },
+    clock: { now: async () => 1_000 },
+    env: { get: async () => undefined },
+    ui: { log: (text: string) => void logs.push(text) },
+    session: { messages: async () => history },
+  }
+  return { $, store, logs }
+}
+
+function deps(route: Partial<Route>, overrides: Partial<ExecutionDeps> = {}) {
+  const failures: string[] = []
+  const accepted: string[] = []
+  const usage: number[] = []
+  const full: Route = { chatId: 'c1', role: 'conversation', model: 'llama3.1:8b', base: 'http://127.0.0.1:11434', ...route }
+  const d: ExecutionDeps = {
+    routeFor: async agentId => ({ ...full, role: agentId ? 'subagent' : 'conversation' }),
+    isOllamaModel: async m => m === 'llama3.1:8b',
+    onAccepted: async r => {
+      accepted.push(r.model)
+    },
+    onFailed: async (_r, _a, m) => {
+      failures.push(m)
+    },
+    onUsage: async (_r, _a, u) => {
+      usage.push(u.outputTokens)
+    },
+    show: async (_b, name) => (name === 'qwen3:8b' ? THINKER : name === 'llama3.1:8b' ? INFO : { error: 'model not found' }),
+    ...overrides,
+  }
+  return { d, failures, accepted, usage }
+}
+
+const ENGINE_URL = 'https://api.anthropic.com/v1/messages?beta=true'
+
+/** Runs one step (turn.step drained) so the loop has a route, then one fetch inside it. */
+async function inStep($: unknown, ex: ReturnType<typeof makeExecution>, body: Body, calls: Call[], opts: { status?: number; agentId?: string; headers?: Record<string, string> } = {}) {
+  const stepEvent = { turnId: 't1', index: 0, model: 'claude-sonnet-5-5', messageCount: 1, agentId: opts.agentId }
+  const gen = ex.step($ as never, stepEvent as never, stepNext() as never) as AsyncGenerator<unknown, unknown>
+  await gen.next() // the step has begun: the route is chosen, the first chunk is out
+  const headers = { 'content-type': 'application/json', 'x-api-key': 'secret', ...(opts.agentId ? { 'x-claude-code-agent-id': opts.agentId } : {}), ...opts.headers }
+  const res = await ex.fetch($ as never, { url: ENGINE_URL, init: { method: 'POST', headers, body: JSON.stringify(body) } } as never, fetchNext(calls, opts.status) as never)
+  while (!(await gen.next()).done) {
+    // drain
+  }
+  return res as { deny?: string; value?: { ok: boolean } }
+}
+
+// ---- pure helpers ----
+
+test('auxiliary requests are told apart by header and by tools', async () => {
+  expect(isAuxiliary({ 'anthropic-beta': 'x,auto-mode-classifier-2026' }, {})).toBe(true)
+  expect(isAuxiliary({ 'X-Claude-Code-Request-Class': 'auxiliary' }, {})).toBe(true)
+  expect(isAuxiliary({ 'x-claude-1p-request-class': 'summary-extraction' }, {})).toBe(true)
+  expect(isAuxiliary({}, { tools: [{ type: 'web_search_20250305', name: 'web_search' }] })).toBe(true)
+  expect(isAuxiliary({}, conversation())).toBe(false)
+  expect(isConversation(conversation())).toBe(true)
+  expect(isConversation({ system: 'plain' })).toBe(false)
+  expect(isConversation({ thread: { type: 'continue' } })).toBe(true)
+})
+
+test('models match without the [1m] suffix, and default matches any step', async () => {
+  expect(sameModel('claude-opus-5-5[1m]', 'claude-opus-5-5')).toBe(true)
+  expect(sameModel('default', 'claude-opus-5-5')).toBe(true)
+  expect(sameModel('claude-haiku-5-5', 'claude-opus-5-5')).toBe(false)
+  expect(sameModel(undefined, 'claude-opus-5-5')).toBe(false)
+})
+
+test('the body for Ollama drops billing, server tools and Claude thinking, and sets the model', async () => {
+  const body = conversation({ tools: [TOOL, { type: 'code_execution_20250825', name: 'code' }, { type: 'web_search_20250305', name: 'web_search', allowed_domains: [] }] })
+  const out = shapeForOllama(body, { model: 'llama3.1:8b', info: INFO, isOllamaComBase: false })
+  if ('error' in out) throw new Error(out.error)
+  expect(out.body.model).toBe('llama3.1:8b')
+  expect(out.body.system).toEqual([{ type: 'text', text: 'You are Claude Code.' }])
+  expect(out.body.tools).toEqual([TOOL, { type: 'web_search_20250305', name: 'web_search' }])
+  expect(out.body.thinking).toBe(undefined)
+  expect(out.body.output_config).toBe(undefined)
+  const limited = shapeForOllama(conversation({ tools: [{ type: 'web_search_20250305', allowed_domains: ['a.com'] }] }), { model: 'm', info: INFO, isOllamaComBase: false })
+  expect('error' in limited).toBe(true)
+})
+
+test('effort goes out only when the model takes it; on/off become thinking', async () => {
+  const named = shapeForOllama(conversation(), { model: 'llama3.1:8b', effort: 'high', info: INFO, isOllamaComBase: false })
+  const unknown = shapeForOllama(conversation(), { model: 'llama3.1:8b', effort: 'max', info: INFO, isOllamaComBase: false })
+  const on = shapeForOllama(conversation(), { model: 'qwen3:8b', effort: 'on', info: THINKER, isOllamaComBase: false })
+  const off = shapeForOllama(conversation(), { model: 'qwen3:8b', effort: 'off', info: THINKER, isOllamaComBase: false })
+  const cloud = shapeForOllama(conversation(), { model: 'gpt-oss:120b-cloud', info: INFO, isOllamaComBase: true })
+  if ('error' in named || 'error' in unknown || 'error' in on || 'error' in off || 'error' in cloud) throw new Error('shape failed')
+  expect(named.body.output_config).toEqual({ effort: 'high' })
+  expect(unknown.body.output_config).toBe(undefined)
+  expect(on.body.thinking).toEqual({ type: 'enabled' })
+  expect(off.body.thinking).toEqual({ type: 'disabled' })
+  expect(cloud.body.model).toBe('gpt-oss:120b')
+})
+
+test('a continuation is rebuilt when tool ids match and refused when they do not', async () => {
+  const last = conversation()
+  const reply = { role: 'assistant' as const, content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: {} }] }
+  const incoming = { role: 'user' as const, content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'x' }] }
+  const ok = rebuildContinuation({ model: 'm', thread: { type: 'continue' }, messages: [incoming] }, { last, history: [...(last.messages ?? []), reply, incoming] })
+  if ('error' in ok) throw new Error(ok.error)
+  expect(ok.body.messages?.length).toBe(3)
+  expect(ok.body.thread).toBe(undefined)
+  expect(ok.body.tools).toEqual([TOOL])
+
+  const wrong = { role: 'user' as const, content: [{ type: 'tool_result', tool_use_id: 'other', content: 'x' }] }
+  const bad = rebuildContinuation({ thread: { type: 'continue' }, messages: [wrong] }, { last, history: [reply] })
+  expect('error' in bad && bad.error.startsWith('history')).toBe(true)
+
+  const fromHistory = rebuildContinuation({ thread: { type: 'continue' }, messages: [incoming] }, { template: { system: 'sys', tools: [TOOL] }, history: [...(last.messages ?? []), reply, incoming] })
+  if ('error' in fromHistory) throw new Error(fromHistory.error)
+  expect(fromHistory.body.messages?.length).toBe(3)
+  expect(fromHistory.body.system).toBe('sys')
+})
+
+test('unsigned thinking is dropped before a request goes to Claude', async () => {
+  const body: Body = { messages: [{ role: 'assistant', content: [{ type: 'thinking', thinking: 'x' }, { type: 'thinking', thinking: 'y', signature: 's' }, { type: 'text', text: 'a' }] }] }
+  const out = withoutUnsignedThinking(body)
+  expect(out.changed).toBe(true)
+  expect(out.body.messages?.[0]?.content.length).toBe(2)
+  expect(withoutUnsignedThinking(conversation()).changed).toBe(false)
+})
+
+test('failures are worded by status', async () => {
+  expect(failureText(undefined, 'http://h:1', 'm')).toContain('not reachable at http://h:1')
+  expect(failureText(429, 'b', 'm')).toContain('rate limit')
+  expect(failureText(401, 'b', 'm')).toContain('sign-in')
+  expect(failureText(404, 'b', 'm')).toContain('not found')
+  expect(failureText(413, 'b', 'm')).toContain('too large')
+  expect(failureText(503, 'b', 'm')).toContain('unavailable')
+})
+
+// ---- handlers ----
+
+test('a routed request goes to Ollama with fresh headers and no Claude key', async () => {
+  const { $ } = services()
+  const { d, accepted } = deps({})
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  const res = await inStep($, ex, conversation(), calls)
+  expect(res.value?.ok).toBe(true)
+  expect(calls[0]?.url).toBe('http://127.0.0.1:11434/v1/messages')
+  expect(calls[0]?.init?.headers).toEqual({ 'content-type': 'application/json', 'anthropic-version': '2023-06-01' })
+  expect(JSON.parse(String(calls[0]?.init?.body)).model).toBe('llama3.1:8b')
+  expect(accepted).toEqual(['llama3.1:8b'])
+})
+
+test('off mode leaves the request untouched', async () => {
+  const { $ } = services()
+  const { d } = deps({ model: '' })
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  const body = conversation()
+  await inStep($, ex, body, calls)
+  expect(calls[0]?.url).toBe(ENGINE_URL)
+  expect(calls[0]?.init?.body).toBe(JSON.stringify(body))
+})
+
+test('auxiliary and other-model requests stay on Claude untouched', async () => {
+  const { $ } = services()
+  const { d } = deps({})
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  await inStep($, ex, conversation(), calls, { headers: { 'x-claude-code-request-class': 'auxiliary' } })
+  await inStep($, ex, conversation({ model: 'claude-haiku-5-5' }), calls)
+  expect(calls.map(c => c.url)).toEqual([ENGINE_URL, ENGINE_URL])
+})
+
+test('a request from another plugin is never touched', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({}).d)
+  const calls: Call[] = []
+  const e = { url: ENGINE_URL, init: { method: 'POST', body: JSON.stringify(conversation()) } }
+  await ex.fetch($ as never, e as never, fetchNext(calls, 200, 'someone') as never)
+  expect(calls[0]).toBe(e)
+})
+
+test('a second conversation request in the same step is denied (replay guard)', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({}).d)
+  const calls: Call[] = []
+  const stepEvent = { turnId: 't1', index: 0, model: 'claude-sonnet-5-5', messageCount: 1 }
+  const gen = ex.step($ as never, stepEvent as never, stepNext() as never) as AsyncGenerator<unknown, unknown>
+  await gen.next()
+  const send = () => ex.fetch($ as never, { url: ENGINE_URL, init: { method: 'POST', headers: {}, body: JSON.stringify(conversation()) } } as never, fetchNext(calls) as never)
+  const first = (await send()) as { value?: { ok: boolean } }
+  const second = (await send()) as { deny?: string }
+  expect(first.value?.ok).toBe(true)
+  expect(second.deny).toContain('already answered')
+  expect(calls.length).toBe(1)
+})
+
+test('a retry after a failed routed request repeats the real failure', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({}).d)
+  const calls: Call[] = []
+  const stepEvent = { turnId: 't1', index: 0, model: 'claude-sonnet-5-5', messageCount: 1 }
+  const gen = ex.step($ as never, stepEvent as never, stepNext() as never) as AsyncGenerator<unknown, unknown>
+  await gen.next()
+  const send = () => ex.fetch($ as never, { url: ENGINE_URL, init: { method: 'POST', headers: {}, body: JSON.stringify(conversation()) } } as never, fetchNext(calls, 429) as never)
+  const first = (await send()) as { deny?: string }
+  const second = (await send()) as { deny?: string }
+  expect(first.deny).toBeTruthy()
+  expect(second.deny).toBe(first.deny)
+  expect(second.deny).not.toContain('already answered')
+  expect(calls.length).toBe(1)
+})
+
+test('an Ollama failure is denied with a notice and never sent to Claude', async () => {
+  const { $, logs } = services()
+  const { d, failures } = deps({})
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  const res = await inStep($, ex, conversation(), calls, { status: 503 })
+  expect(res.deny).toContain('unavailable')
+  expect(failures.length).toBe(1)
+  expect(logs.length).toBe(1)
+  expect(calls.length).toBe(1)
+  expect(calls[0]?.url).toBe('http://127.0.0.1:11434/v1/messages')
+
+  const missing = makeExecution(deps({ model: 'nope' }).d)
+  const calls2: Call[] = []
+  const res2 = await inStep($, missing, conversation(), calls2)
+  expect(res2.deny).toContain('model not found')
+  expect(calls2.length).toBe(0)
+})
+
+test('an Ollama model with no active route is denied', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({ model: '' }).d)
+  const calls: Call[] = []
+  const res = await inStep($, ex, conversation({ model: 'llama3.1:8b' }), calls)
+  expect(res.deny).toContain('no Ollama route')
+  expect(calls.length).toBe(0)
+})
+
+test('a subagent is routed by its agent id header and reports usage', async () => {
+  const { $ } = services()
+  const { d, usage } = deps({})
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  await ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'engineer' } as never, Object.assign(async () => ({ agentId: 'w1', model: 'claude-sonnet-5-5' }), { origin: { plugin: 'engine', tier: 'core' } }) as never)
+  const res = await inStep($, ex, conversation(), calls, { agentId: 'w1' })
+  expect(res.value?.ok).toBe(true)
+  expect(calls[0]?.url).toBe('http://127.0.0.1:11434/v1/messages')
+  expect(usage).toEqual([20])
+})
+
+test('a thread continuation is rebuilt from the last request and the transcript', async () => {
+  const reply = { role: 'assistant', content: [{ type: 'tool_use', id: 'tu1', name: 'Read', input: {} }] }
+  const result = { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'tu1', content: 'x' }] }
+  const { $ } = services([{ role: 'user', content: [{ type: 'text', text: 'hi' }] }, reply, result])
+  const ex = makeExecution(deps({}).d)
+  const calls: Call[] = []
+  await inStep($, ex, conversation(), calls)
+  const stepEvent = { turnId: 't1', index: 1, model: 'claude-sonnet-5-5', messageCount: 3 }
+  const gen = ex.step($ as never, stepEvent as never, stepNext() as never) as AsyncGenerator<unknown, unknown>
+  await gen.next()
+  const cont = { model: 'claude-sonnet-5-5', thread: { type: 'continue' }, messages: [result] }
+  const res = (await ex.fetch($ as never, { url: ENGINE_URL, init: { method: 'POST', headers: {}, body: JSON.stringify(cont) } } as never, fetchNext(calls) as never)) as { value?: { ok: boolean } }
+  expect(res.value?.ok).toBe(true)
+  const sent = JSON.parse(String(calls[1]?.init?.body)) as Body
+  expect(sent.messages?.length).toBe(3)
+  expect(sent.thread).toBe(undefined)
+  expect(sent.tools).toEqual([TOOL])
+})

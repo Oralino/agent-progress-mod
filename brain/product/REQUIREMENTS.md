@@ -12,11 +12,19 @@ Show, inside Claude Code, what the main session (the lead) and its subagents are
 - **Team panel** (`/team` or the Team button): running, finished and planned subagents of the current task, each with agent type, model, self-reported steps, tokens, estimated cost and elapsed time; the lead's own tokens and cost; a collapsible Finished section. Opens by itself once per task when work is first delegated.
 - **Reporting tools**: `progress` (lead only) and `step` (subagents only).
 - **Agent colors**: every agent type has its own color, never shared, kept across runs and sessions.
+- **Ollama routing** (0.6.0): send the conversation and/or subagents to an Ollama model, local or cloud.
+  - Modes: **Off** (default; Claude for both), **Subagents** (Claude runs the conversation, Ollama runs subagents), **Full** (Ollama for both).
+  - Model picker (local and cloud models with tool support, searchable), effort per role, context length (64K to 1M up to the model's limit, plus the running and default values), Ollama address, response speed (tok/s, off by default, applies across chats), request usage.
+  - New chats inherit the last saved setup; a resumed chat restores its own. `/clear`, `/new` and branches keep the setup.
+  - `/ollama` opens the settings; subcommands `model [MODEL]`, `full`, `subagent`, `off`, `status`, `cleanup`.
+  - A failed routed request is denied with a visible notice; it never falls back to Claude silently.
+  - With Node.js 22.18+ on PATH (terminal only): Ollama models also appear in Claude's `/model` picker, and on Desktop the Ollama app's default context length is read. Without Node both are skipped quietly.
+  - Inactive when Claude Code was started by Ollama's own launcher.
 
 ## Owner decisions
 
 - Built for the owner's engineering-team workflow first, but must work for anyone with no setup (plug and play).
-- No credits or references to other projects; the code is a clean-room rewrite from a spec. `LICENSE` holds only the owner's MIT notice.
+- No credits or references to other projects, and no copied code. The Ollama routing was rebuilt from scratch after studying how an existing mod behaves (owner's choice, 2026-11-28). `LICENSE` holds only the owner's MIT notice.
 - Public repository: github.com/Oralino/agent-progress-mod, installed with `/plugin install team-progress --marketplace Oralino/agent-progress-mod`.
 - Reports must ride along with another tool call, never take a turn of their own, to keep token cost low.
 - Colors: Plan and claude-code-guide must not share a color; the same agent type keeps the same color every run.
@@ -24,9 +32,9 @@ Show, inside Claude Code, what the main session (the lead) and its subagents are
 
 ## Scope
 
-In: the band, the panel, the two tools, the lead's system prompt guide, the step request in subagent briefs, cost estimates.
+In: the band, the panel, the two tools, Ollama routing, the lead's system prompt guide, the step request in subagent briefs, cost estimates.
 
-Out: billing data (costs are estimates), changing agents' tool lists (the mod can't), anything outside Claude Code.
+Out: billing data (costs are estimates), changing agents' tool lists (the mod can't), backends other than Ollama, anything outside Claude Code except the opt-in `/model` picker rows in `~/.claude/settings.json`.
 
 ## Acceptance criteria
 
@@ -34,5 +42,6 @@ Out: billing data (costs are estimates), changing agents' tool lists (the mod ca
 - No user setup needed; the lead reports because the mod's system prompt section tells it to.
 - Works with any agent type, including `general-purpose` and custom or plugin agents.
 - No two agent types share a color; a type keeps its color across runs and sessions.
-- A failure inside the mod never blocks an agent spawn or tool call.
+- A failure inside the mod never blocks an agent spawn or tool call. A routed request that Ollama cannot serve is denied with a notice instead of silently going to Claude.
+- With routing Off (the default), the mod sends nothing to Ollama and changes no request.
 - `plugin validate`, `plugin test` and the type check pass.

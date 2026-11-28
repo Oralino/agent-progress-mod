@@ -4,7 +4,7 @@ A Claude Code mod (`team-progress`): a progress band above the prompt and a `/te
 
 ## Rules
 
-- No credits or references to other projects anywhere: code, comments, docs, commits. The code was written clean-room from a spec; keep it that way (never copy code from another mod).
+- No credits or references to other projects anywhere: code, comments, docs, commits. Never copy code from another mod. Studying another mod to learn what it does is allowed when the owner asks, but every line is written new. Naming Ollama as the backend the routing feature talks to is allowed.
 - `LICENSE` holds only the owner's MIT notice.
 - Every change must keep the mod plug and play: no setup steps for users beyond the one-line install.
 - Bump `version` in `team-progress/.claude-plugin/plugin.json` for every user-visible change (users update by version).
@@ -17,11 +17,12 @@ From the repository root (if `claude` is not on PATH, use the copy the desktop a
 ```bash
 claude plugin validate .               # manifest, marketplace, hooks module
 claude plugin test team-progress       # tests in team-progress/tests
+node --test "team-progress/scripts/*.test.mjs"   # script tests (Node 22.18+; the glob form is needed on Node 24)
 ```
 
 Type check: `tsc -p` with a tsconfig whose `include` names the engine's API types (`.claude-plugin/types/` once the engine has loaded the mod) plus `hooks`, `types` and `tests`. The engine writes those types; they are gitignored.
 
-All three must pass before a commit.
+All of these must pass before a commit.
 
 ## Workflow
 

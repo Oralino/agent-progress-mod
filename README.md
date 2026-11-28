@@ -28,6 +28,41 @@ unused color the first time it appears. Quick lookup agents (`Explore`, `Plan`) 
 
 ![Team panel: Plan keeps the same yellow on two runs, while general-purpose and claude-code-guide each have their own color](docs/panel-colors.png)
 
+## Ollama routing (optional)
+
+Run your subagents, or the whole conversation, on an Ollama model, local or Ollama Cloud. It is
+**Off** until you turn it on, and with it Off the mod sends nothing to Ollama.
+
+| Mode | Conversation | Subagents |
+|---|---|---|
+| **Off** (default) | Claude | Claude |
+| **Subagents** | Claude | Ollama model |
+| **Full** | Ollama model | Ollama model |
+
+```text
+/ollama                Open the settings (model, effort, context length, address, response speed)
+/ollama model          Open the model picker
+/ollama model MODEL    Use MODEL, e.g. /ollama model llama3.1:8b
+/ollama subagent       Ollama for subagents, Claude for the conversation
+/ollama full           Ollama for the conversation and its subagents
+/ollama off            Claude for both (keeps the saved model)
+/ollama status         Show the current setup
+/ollama cleanup        Remove the mod's rows from Claude's /model picker
+```
+
+Needs Ollama running (default `http://127.0.0.1:11434`, or `OLLAMA_HOST`, or the address in
+settings) and a model with tool support. Cloud models need `ollama signin`; when the address is
+`https://ollama.com` the mod sends `OLLAMA_API_KEY` there and nowhere else. New chats start with your
+last setup; a resumed chat keeps its own. If Ollama can't answer a routed request, the request stops
+with a notice above the prompt. It never falls back to Claude without telling you.
+
+With Node.js 22.18 or later on PATH, the terminal also lists your Ollama models in Claude's `/model`
+picker, and Desktop reads the Ollama app's default context length. Without Node both are skipped.
+The picker rows are written to `~/.claude/settings.json`; rows you added or edited are never touched.
+Run `/ollama cleanup` before uninstalling to remove them.
+
+Ollama routing stays inactive when Claude Code was started by Ollama's own launcher.
+
 ## Install
 
 In a Claude Code session:
@@ -61,6 +96,9 @@ for every report to ride along with another tool call instead of taking a turn o
 figures in the panel are estimates from a built-in price table, not billing data.
 
 ## Uninstall
+
+If you used Ollama routing in the terminal, run `/ollama cleanup` first to remove its `/model`
+picker rows. Then:
 
 ```
 /plugin uninstall team-progress
