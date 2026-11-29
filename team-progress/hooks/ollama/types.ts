@@ -1,8 +1,8 @@
 // Shared shapes for the Ollama routing feature. Every module in hooks/ollama imports from here,
 // so the modules can be built and tested apart. Atom shapes live in ../../types/index.d.ts.
 
-/** Where requests go: nowhere (Claude for all), subagents only, or the conversation and its subagents. */
-export type Mode = 'off' | 'subagent' | 'full'
+/** Off: every agent runs on Claude (an `ollama` agent runs on Sonnet). On: an agent whose model is `ollama` or an Ollama id runs on Ollama. The conversation never does. */
+export type Mode = 'off' | 'on'
 
 /** Which loop a request belongs to: the main conversation or a subagent (worker). */
 export type Role = 'conversation' | 'subagent'
@@ -11,8 +11,7 @@ export type Role = 'conversation' | 'subagent'
 export type Prefs = {
   mode: Mode
   model: string | null
-  /** Effort per role; undefined = the model's own default. Named level ('low'...'max') or 'on'/'off'. */
-  fullEffort?: string
+  /** Effort for Ollama agents; undefined = the model's own default. Named level ('low'...'max') or 'on'/'off'. */
   subagentEffort?: string
 }
 
@@ -103,6 +102,10 @@ export type WindowOwner = {
 export type ExecutionDeps = {
   /** The route for a loop at step start; agentId undefined = conversation. `agentModel` is the model the worker was spawned with (`ollama`, an Ollama id or a Claude model) when known. */
   routeFor: (agentId: string | undefined, agentModel?: string) => Promise<Route>
+  /** True while Ollama is turned on (/ollama on). */
+  isOn: () => Promise<boolean>
+  /** An agent whose definition names Ollama ran on Sonnet because Ollama is off; `label` names the agent. */
+  onFallback: (label: string) => Promise<void>
   /** True when `model` is an Ollama id we know (catalog, discovery or the current prefs). */
   isOllamaModel: (model: string) => Promise<boolean>
   onAccepted: (route: Route, agentId: string | undefined) => Promise<void>
@@ -134,7 +137,7 @@ export const STORE = {
 export type OllamaActions = {
   setMode: (mode: Mode) => void
   setModel: (model: string) => void
-  setEffort: (role: Role, effort: string | undefined) => void
+  setEffort: (effort: string | undefined) => void
   setContext: (value: number | 'auto') => void
   setAddress: (input: string) => void
   setShowSpeed: (on: boolean) => void

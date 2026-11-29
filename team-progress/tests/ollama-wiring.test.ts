@@ -5,14 +5,15 @@ import type { EngineInterface } from 'claude-code'
 import { addTokens, dropFinished, finishWorker, markError, markRunning, upsertWorker, MAX_WORKERS } from '../hooks/ollama/activity'
 import { runOllamaCommand, statusLine } from '../hooks/ollama/command'
 import type { Controls } from '../hooks/ollama/command'
-import { followModelSwitch, makeDeps, ollamaSpawn } from '../hooks/ollama/register'
-import { getPrefs, savePrefs } from '../hooks/ollama/prefs'
-import { INITIAL_WINDOW } from '../hooks/ollama/state'
+import { makeDeps, ollamaSpawn } from '../hooks/ollama/register'
+import { savePrefs } from '../hooks/ollama/prefs'
+import { INITIAL_VIEW, INITIAL_WINDOW } from '../hooks/ollama/state'
 import { STORE } from '../hooks/ollama/types'
 import type { ModelInfo, Prefs, WorkerRow } from '../hooks/ollama/types'
 import { applyWindow, buildContextOptions, overrideAfterChoice, restoreWindow } from '../hooks/ollama/window'
 
 const agentsAtom = atom({ plugin: 'team-progress', key: 'agents' } as const, [], { shape: 'agents-2' })
+const viewAtom = atom({ plugin: 'team-progress', key: 'ollamaView' } as const, INITIAL_VIEW, { shape: 'ollama-view-1' })
 const windowAtom = atom({ plugin: 'team-progress', key: 'ollamaWindow' } as const, INITIAL_WINDOW, { shape: 'ollama-window-1' })
 
 const model = (name: string, extra: Partial<ModelInfo> = {}): ModelInfo => ({ name, label: '', isCloud: false, efforts: [], ...extra })
@@ -100,18 +101,20 @@ test('/ollama model accepts display or full names and validates when connected',
   expect(offline.prefs.model).toBe('mystery:1b')
 })
 
-test('/ollama modes, status, cleanup and usage', async () => {
-  const c = controls({ mode: 'off', model: 'llama3.1:8b', fullEffort: 'high' }, [model('llama3.1:8b')])
-  expect((await runOllamaCommand('full', c.ctl)).text).toBe('Ollama · Full · llama3.1:8b · effort High')
-  expect((await runOllamaCommand('status', c.ctl)).text).toBe('Ollama · Full · llama3.1:8b · effort High')
-  expect((await runOllamaCommand('subagent', c.ctl)).text).toBe('Ollama · Subagent · llama3.1:8b · effort Default')
-  expect((await runOllamaCommand('full now', c.ctl)).text).toContain('takes no arguments')
-  expect(c.prefs.mode).toBe('subagent')
-  expect((await runOllamaCommand('off', c.ctl)).text).toBe('Ollama routing is Off')
+test('/ollama on and off, status, cleanup and usage', async () => {
+  const c = controls({ mode: 'off', model: 'llama3.1:8b', subagentEffort: 'high' }, [model('llama3.1:8b')])
+  expect((await runOllamaCommand('on', c.ctl)).text).toBe('Ollama is On · llama3.1:8b · effort High: agents with model: ollama run on it')
+  expect((await runOllamaCommand('status', c.ctl)).text).toBe('Ollama is On · llama3.1:8b · effort High: agents with model: ollama run on it')
+  expect((await runOllamaCommand('on now', c.ctl)).text).toContain('takes no arguments')
+  expect(c.prefs.mode).toBe('on')
+  expect((await runOllamaCommand('off', c.ctl)).text).toBe('Ollama is Off: agents run on Claude only')
+  expect(c.prefs.mode).toBe('off')
   expect(c.prefs.model).toBe('llama3.1:8b')
+  expect((await runOllamaCommand('full', c.ctl)).text).toContain('Usage: /ollama')
+  expect((await runOllamaCommand('subagent', c.ctl)).text).toContain('Usage: /ollama')
   expect((await runOllamaCommand('cleanup', c.ctl)).text).toBe('cleaned')
   expect((await runOllamaCommand('what', c.ctl)).text).toContain('Usage: /ollama')
-  expect(statusLine({ mode: 'full', model: null }, [])).toContain('no model yet')
+  expect(statusLine({ mode: 'on', model: null }, [])).toContain('no model yet')
 })
 
 // ---- context options and the window writer ----
@@ -198,54 +201,54 @@ test('worker rows are capped at 24, dropping finished ones first', async () => {
 
 // ---- routing choices and /model ----
 
-test('routeFor follows the mode and never contacts Ollama while Off', async ($) => {
-  const w = world($)
-  const deps = makeDeps(w.$)
-  await savePrefs(w.$, { mode: 'off', model: 'llama3.1:8b' })
-  expect((await deps.routeFor(undefined)).model).toBe('')
-  expect((await deps.routeFor('w1')).model).toBe('')
-  expect(w.http).toEqual([])
-
-  await savePrefs(w.$, { mode: 'subagent', subagentEffort: 'low', fullEffort: 'high' })
-  expect((await deps.routeFor(undefined)).model).toBe('')
-  expect(await deps.routeFor('w1')).toMatchObject({ role: 'subagent', model: 'llama3.1:8b', effort: 'low', base: 'http://127.0.0.1:11434' })
-
-  await savePrefs(w.$, { mode: 'full' })
-  expect(await deps.routeFor(undefined)).toMatchObject({ role: 'conversation', model: 'llama3.1:8b', effort: 'high' })
-  expect((await deps.routeFor('w1')).model).toBe('llama3.1:8b')
-})
-
-test('an agent whose model is ollama or an Ollama id runs on Ollama in every mode; the rest follow the mode', async ($) => {
+test('routeFor never contacts Ollama while Off, and never routes the conversation', async ($) => {
   const w = world($)
   const deps = makeDeps(w.$)
   w.store.set(STORE.catalog, [{ model: 'qwen3:8b', label: 'x', description: 'Local Ollama' }])
   await savePrefs(w.$, { mode: 'off', model: 'llama3.1:8b' })
-  expect((await deps.routeFor('w1', 'ollama')).model).toBe('llama3.1:8b')
+  expect((await deps.routeFor(undefined)).model).toBe('')
+  expect((await deps.routeFor('w1')).model).toBe('')
+  expect((await deps.routeFor('w1', 'ollama')).model).toBe('')
+  expect((await deps.routeFor('w2', 'qwen3:8b')).model).toBe('')
+  expect(await deps.isOn()).toBe(false)
+  expect(w.http).toEqual([])
+
+  await savePrefs(w.$, { mode: 'on', subagentEffort: 'low' })
+  expect(await deps.isOn()).toBe(true)
+  expect((await deps.routeFor(undefined)).model).toBe('')
+  expect((await deps.routeFor(undefined, 'ollama')).model).toBe('')
+})
+
+test('with Ollama on, only an agent whose model is ollama or an Ollama id runs on Ollama', async ($) => {
+  const w = world($)
+  const deps = makeDeps(w.$)
+  w.store.set(STORE.catalog, [{ model: 'qwen3:8b', label: 'x', description: 'Local Ollama' }])
+  await savePrefs(w.$, { mode: 'on', model: 'llama3.1:8b', subagentEffort: 'low' })
+  expect(await deps.routeFor('w1', 'ollama')).toMatchObject({ role: 'subagent', model: 'llama3.1:8b', effort: 'low', base: 'http://127.0.0.1:11434' })
   expect((await deps.routeFor('w1', 'Ollama')).model).toBe('llama3.1:8b')
   expect((await deps.routeFor('w2', 'qwen3:8b')).model).toBe('qwen3:8b')
   expect((await deps.routeFor('w3', 'claude-haiku-5-5')).model).toBe('')
   expect((await deps.routeFor('w4', undefined)).model).toBe('')
-  expect((await deps.routeFor(undefined, 'ollama')).model).toBe('')
-  expect(w.http).toEqual([])
-  await savePrefs(w.$, { mode: 'subagent' })
-  expect((await deps.routeFor('w3', 'claude-haiku-5-5')).model).toBe('llama3.1:8b')
-  expect((await deps.routeFor('w2', 'qwen3:8b')).model).toBe('qwen3:8b')
-  expect((await deps.routeFor('w1', 'ollama')).model).toBe('llama3.1:8b')
-  await savePrefs(w.$, { mode: 'full' })
-  expect((await deps.routeFor('w3', 'claude-haiku-5-5')).model).toBe('llama3.1:8b')
-  expect((await deps.routeFor(undefined)).model).toBe('llama3.1:8b')
+  expect((await deps.routeFor(undefined)).model).toBe('')
 })
 
-test('an ollama agent shows Ollama <model> in /team at spawn; a Claude agent does not', async ($) => {
+test('an ollama agent shows Ollama <model> in /team at spawn when on; with Ollama off it runs on Sonnet and a notice is set', async ($) => {
   const w = world($)
-  await savePrefs(w.$, { mode: 'off', model: 'llama3.1:8b' })
+  await savePrefs(w.$, { mode: 'on', model: 'llama3.1:8b' })
+  const passed: string[] = []
   const spawn = (id: string, model: string) =>
-    ollamaSpawn(w.$, { prompt: 'p', description: 'd', subagentType: 'x', model } as never, Object.assign(async () => ({ agentId: id, model }), { origin: { plugin: 'engine', tier: 'core' } }) as never)
+    ollamaSpawn(w.$, { prompt: 'p', description: 'd', subagentType: 'x', model } as never, Object.assign(async (e: { model: string }) => (passed.push(e.model), { agentId: id, model: e.model }), { origin: { plugin: 'engine', tier: 'core' } }) as never)
   await spawn('a1', 'ollama')
   await spawn('a2', 'claude-haiku-5-5')
   const runs = (await read(w.$, agentsAtom)) as { agentId?: string; ollamaModel?: string }[]
   expect(runs.find(r => r.agentId === 'a1')?.ollamaModel).toBe('llama3.1:8b')
   expect(runs.find(r => r.agentId === 'a2')).toBeUndefined()
+
+  await savePrefs(w.$, { mode: 'off' })
+  await spawn('a3', 'ollama')
+  expect(passed).toEqual(['ollama', 'claude-haiku-5-5', 'sonnet'])
+  expect(((await read(w.$, agentsAtom)) as { agentId?: string }[]).some(r => r.agentId === 'a3')).toBe(false)
+  expect((await read(w.$, viewAtom)).notice).toBe('Ollama is off: x ran on Sonnet. Turn it on with /ollama on.')
 })
 
 test('isOllamaModel knows the chat model and the saved catalog', async ($) => {
@@ -256,17 +259,4 @@ test('isOllamaModel knows the chat model and the saved catalog', async ($) => {
   expect(await deps.isOllamaModel('llama3.1:8b')).toBe(true)
   expect(await deps.isOllamaModel('qwen3:8b')).toBe(true)
   expect(await deps.isOllamaModel('claude-opus-5-5')).toBe(false)
-})
-
-test('picking an Ollama model in /model turns Full on; a Claude model ends Full', async ($) => {
-  const w = world($)
-  w.store.set(STORE.catalog, [{ model: 'qwen3:8b', label: 'x', description: 'Local Ollama' }])
-  await followModelSwitch(w.$, 'qwen3:8b')
-  expect(await getPrefs(w.$)).toMatchObject({ mode: 'full', model: 'qwen3:8b' })
-  await followModelSwitch(w.$, 'claude-sonnet-5-5')
-  expect((await getPrefs(w.$)).mode).toBe('off')
-  expect((await getPrefs(w.$)).model).toBe('qwen3:8b')
-  await savePrefs(w.$, { mode: 'subagent' })
-  await followModelSwitch(w.$, 'claude-sonnet-5-5')
-  expect((await getPrefs(w.$)).mode).toBe('subagent')
 })

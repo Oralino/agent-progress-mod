@@ -2,9 +2,9 @@
 import type { EngineInterface } from 'claude-code'
 
 import { DEFAULT_PREFS, STORE } from './types'
-import type { Mode, ModelInfo, Prefs, Role } from './types'
+import type { Mode, ModelInfo, Prefs } from './types'
 
-const MODES: Mode[] = ['off', 'subagent', 'full']
+const MODES: Mode[] = ['off', 'on']
 
 /** The chat's identity: the Desktop host session when there is one (it survives /clear), else the session id. */
 export async function chatId($: EngineInterface): Promise<string> {
@@ -27,10 +27,11 @@ export async function chatId($: EngineInterface): Promise<string> {
 function validate(v: unknown): Prefs | null {
   if (typeof v !== 'object' || v === null) return null
   const r = v as Record<string, unknown>
-  if (typeof r.mode !== 'string' || !MODES.includes(r.mode as Mode)) return null
+  // Older versions stored 'subagent' or 'full'; both mean On now.
+  const mode = r.mode === 'subagent' || r.mode === 'full' ? 'on' : r.mode
+  if (typeof mode !== 'string' || !MODES.includes(mode as Mode)) return null
   if (r.model !== null && typeof r.model !== 'string') return null
-  const prefs: Prefs = { mode: r.mode as Mode, model: r.model === '' ? null : (r.model as string | null) }
-  if (typeof r.fullEffort === 'string') prefs.fullEffort = r.fullEffort
+  const prefs: Prefs = { mode: mode as Mode, model: r.model === '' ? null : (r.model as string | null) }
   if (typeof r.subagentEffort === 'string') prefs.subagentEffort = r.subagentEffort
   return prefs
 }
@@ -78,13 +79,7 @@ export function resolveModel(prefs: Prefs, models: ModelInfo[]): string | null {
   return (models.find(m => !m.isCloud) ?? models.find(m => m.isCloud))?.name ?? null
 }
 
-/** The effort chosen for a role; undefined means the model's own default. */
-export function effortFor(prefs: Prefs, role: Role): string | undefined {
-  return role === 'subagent' ? prefs.subagentEffort : prefs.fullEffort
-}
-
-/** Whether `mode` sends this role's requests to Ollama. */
-export function modeRoutes(mode: Mode, role: Role): boolean {
-  if (mode === 'full') return true
-  return mode === 'subagent' && role === 'subagent'
+/** The effort chosen for Ollama agents; undefined means the model's own default. */
+export function effortFor(prefs: Prefs): string | undefined {
+  return prefs.subagentEffort
 }

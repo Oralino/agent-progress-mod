@@ -10,7 +10,7 @@ const CLOUD: ModelInfo = { name: 'gpt-oss:120b-cloud', label: 'gpt-oss:120b', is
 
 function viewWith(patch: Partial<OllamaView> = {}, prefs: Partial<OllamaView['prefs']> = {}): OllamaView {
   return {
-    prefs: { mode: 'full', model: 'qwen3-coder:30b', ...prefs },
+    prefs: { mode: 'on', model: 'qwen3-coder:30b', ...prefs },
     models: [LOCAL, OTHER, CLOUD],
     connection: { base: 'http://127.0.0.1:11434', isConnected: true },
     isPanelOpen: false,
@@ -39,7 +39,7 @@ function recorder() {
   const actions = {
     setMode: (m: string) => calls.push(`mode:${m}`),
     setModel: (m: string) => calls.push(`model:${m}`),
-    setEffort: (r: string, e: string | undefined) => calls.push(`effort:${r}:${e}`),
+    setEffort: (e: string | undefined) => calls.push(`effort:${e}`),
     setContext: (v: number | 'auto') => calls.push(`context:${v}`),
     setAddress: (a: string) => calls.push(`address:${a}`),
     setShowSpeed: (on: boolean) => calls.push(`speed:${on}`),
@@ -96,30 +96,30 @@ test('mode Off with the panel closed and no notice draws nothing', async ($, on)
   await ui.unmount()
 })
 
-test('Subagents mode names the role and the model; Full says Ollama', async ($, on) => {
-  const sub = await draw($, on, { view: viewWith({}, { mode: 'subagent', model: 'gpt-oss:120b-cloud', subagentEffort: 'on' }) })
+test('On shows Ollama, the model and a thinking switch for a cloud model', async ($, on) => {
+  const sub = await draw($, on, { view: viewWith({}, { mode: 'on', model: 'gpt-oss:120b-cloud', subagentEffort: 'on' }) })
   expect(sub.isRendered()).toBe(true)
-  expect(await sub.ui.find({ type: 'Text', text: 'Subagents →' })).toBeDefined()
+  expect(await sub.ui.find({ type: 'Text', text: 'Ollama' })).toBeDefined()
   expect(await sub.ui.find({ type: 'Text', text: 'gpt-oss:120b' })).toBeDefined()
   expect(await sub.ui.find({ type: 'Text', text: ' cloud' })).toBeDefined()
   expect(await sub.ui.find({ type: 'Text', text: 'Thinking on' })).toBeDefined()
   await sub.ui.unmount()
 })
 
-test('Full shows Ollama, the model, effort and speed; the mode buttons call setMode', async ($, on) => {
+test('On shows Ollama, the model, effort and speed; the mode buttons call setMode', async ($, on) => {
   const { calls, actions } = recorder()
   const { ui } = await draw($, on, {
-    view: viewWith({ showSpeed: true, tokensPerSecond: 41.4 }, { fullEffort: 'high' }),
+    view: viewWith({ showSpeed: true, tokensPerSecond: 41.4 }, { subagentEffort: 'high' }),
     actions,
   })
   expect((await texts(ui)).join('')).toContain('Ollama')
   expect(await ui.find({ type: 'Text', text: 'qwen3-coder:30b' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: 'High' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: '41 tok/s' })).toBeDefined()
-  await ui.press({ plugin: 'test', key: 'ollama-mode-subagent' })
+  await ui.press({ plugin: 'test', key: 'ollama-mode-on' })
   await ui.press({ plugin: 'test', key: 'ollama-mode-off' })
   await ui.press({ plugin: 'test', key: 'ollama-settings' })
-  expect(calls).toEqual(['mode:subagent', 'mode:off', 'panel'])
+  expect(calls).toEqual(['mode:on', 'mode:off', 'panel'])
   await ui.unmount()
 })
 
@@ -127,7 +127,7 @@ test('a notice draws with its dismiss button even in mode Off; not connected tur
   const { calls, actions } = recorder()
   const view = viewWith(
     { notice: 'Ollama not reachable at localhost:11434. Request denied.', connection: { base: 'http://127.0.0.1:11434', isConnected: false } },
-    { mode: 'full' },
+    { mode: 'on' },
   )
   const { ui } = await draw($, on, { view, actions })
   expect(await ui.find({ type: 'Text', text: /not reachable/ })).toBeDefined()
@@ -178,17 +178,17 @@ test('the subagent count button toggles the list and shows running over total', 
 test('under 52 columns the mode buttons become one Select', async ($, on) => {
   const { calls, actions } = recorder()
   const { ui } = await draw($, on, { view: viewWith(), actions, columns: 40 })
-  expect(await ui.find({ type: 'Button', key: 'ollama-mode-full' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', key: 'ollama-mode-on' })).toBeUndefined()
   expect(await ui.find({ type: 'Select', key: 'ollama-mode' })).toBeDefined()
-  await ui.select({ plugin: 'test', key: 'ollama-mode', value: 'subagent' })
-  expect(calls).toEqual(['mode:subagent'])
+  await ui.select({ plugin: 'test', key: 'ollama-mode', value: 'off' })
+  expect(calls).toEqual(['mode:off'])
   await ui.unmount()
 })
 
-test('100 columns keep the three mode buttons and no Select', async ($, on) => {
+test('100 columns keep the two mode buttons and no Select', async ($, on) => {
   const wide = await draw($, on, { view: viewWith(), columns: 100 })
   expect(await wide.ui.find({ type: 'Select', key: 'ollama-mode' })).toBeUndefined()
-  expect(await wide.ui.find({ type: 'Button', key: 'ollama-mode-subagent' })).toBeDefined()
+  expect(await wide.ui.find({ type: 'Button', key: 'ollama-mode-on' })).toBeDefined()
   await wide.ui.unmount()
 })
 
@@ -227,13 +227,14 @@ test('the model list shows eight rows and a +N more button', async ($, on) => {
   await ui.unmount()
 })
 
-test('effort choices appear only when the model has efforts, one set per role in Full', async ($, on) => {
+test('effort choices appear only when the model has efforts; one Effort field', async ($, on) => {
   const { calls, actions } = recorder()
   const withEffort = await draw($, on, { view: viewWith({ isPanelOpen: true }), actions })
-  expect(await withEffort.ui.find({ type: 'Text', text: 'Subagent effort' })).toBeDefined()
+  expect(await withEffort.ui.find({ type: 'Text', text: 'Effort' })).toBeDefined()
+  expect(await withEffort.ui.find({ type: 'Text', text: 'Subagent effort' })).toBeUndefined()
   await withEffort.ui.press({ plugin: 'test', key: 'ollama-effort-subagent-high' })
-  await withEffort.ui.press({ plugin: 'test', key: 'ollama-effort-conversation-' })
-  expect(calls).toEqual(['effort:subagent:high', 'effort:conversation:undefined'])
+  await withEffort.ui.press({ plugin: 'test', key: 'ollama-effort-subagent-' })
+  expect(calls).toEqual(['effort:high', 'effort:undefined'])
   await withEffort.ui.unmount()
 })
 
@@ -241,13 +242,6 @@ test('a model with no efforts gets no effort field', async ($, on) => {
   const none = await draw($, on, { view: viewWith({ isPanelOpen: true }, { model: 'gpt-oss:20b' }) })
   expect(await none.ui.find({ type: 'Text', text: /effort|Effort/ })).toBeUndefined()
   await none.ui.unmount()
-})
-
-test('Subagents mode shows one effort field, not one per role', async ($, on) => {
-  const sub = await draw($, on, { view: viewWith({ isPanelOpen: true }, { mode: 'subagent' }) })
-  expect(await sub.ui.find({ type: 'Text', text: 'Subagent effort' })).toBeUndefined()
-  expect(await sub.ui.find({ type: 'Text', text: 'Effort' })).toBeDefined()
-  await sub.ui.unmount()
 })
 
 test('a model with an on/off switch shows Thinking choices', async ($, on) => {

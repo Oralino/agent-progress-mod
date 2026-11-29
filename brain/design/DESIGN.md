@@ -67,26 +67,26 @@ Any other type gets the next unused color from `#EF4444, #D946EF, #A3A33A, #F472
 
 Owner approved 2026-11-28 (effort per role, no cost for routed agents, `■ Stopped` for cancelled agents).
 
-Lives in the AbovePrompt area, directly below the progress band (its own line; other mods' rows stack below everything here). Stack, top to bottom: Ollama row, notice line, worker rows, settings panel. Shown when the mode is not Off, the settings are open, or a notice is pending. Independent of the band: dismissing the band leaves this row.
+Lives in the AbovePrompt area, directly below the progress band (its own line; other mods' rows stack below everything here). Stack, top to bottom: Ollama row, notice line, worker rows, settings panel. Shown when Ollama is On, the settings are open, or a notice is pending. Independent of the band: dismissing the band leaves this row.
 
 ### Ollama row
 
 ```
-◆ Ollama  qwen3-coder:30b · High · 41 tok/s · 3 subagents ▾     Full  Subagents  Off   ⋯
-◆ Subagents → gpt-oss:120b cloud · Thinking on · 2 subagents ▴  Full  Subagents  Off   ⋯
+◆ Ollama  qwen3-coder:30b · High · 41 tok/s · 3 subagents ▾   On  Off   ⋯
+◆ Ollama  gpt-oss:120b cloud · Thinking on · 2 subagents ▴     On  Off   ⋯
 ```
 
 Left to right:
 1. `◆` status mark: accent `#8f8cf4` connected, grey `#888780` Off or checking, red `#e5534b` not connected or error.
-2. Target, bold: `Ollama` in Full; `Subagents →` in Subagents mode (the chat stays on Claude, so the arrow names Ollama's role); `Ollama` + ` Off` dim when Off with the settings open.
+2. Target, bold: `Ollama`; `Ollama` + ` Off` dim when Off with the settings open.
 3. Model name, bold, default text color; ` cloud` dim suffix for cloud models. `No model` dim when none is set.
 4. ` · ` + effort word (`Low`/`Medium`/`High`) or `Thinking on`/`Thinking off`, dim. Omitted when the model has neither.
 5. ` · N tok/s` dim, only with Response speed On and after a first response (last request's rate, no decimals).
 6. ` · ` + Button `N subagents ▾` (collapsed) / `▴` (expanded), dim; `1 subagent`. Only when N > 0 in this task. Running count goes accent: `2/3 subagents ▴` while 2 run.
-7. Right-aligned mode choice: Buttons `Full`, `Subagents`, `Off`, two spaces apart (chosen bold accent, others dim).
+7. Right-aligned choice: Buttons `On`, `Off`, two spaces apart (chosen bold accent, others dim).
 8. Button `⋯` opens settings; `✕` while they are open.
 
-Width: the right side (7, 8) never truncates. Drop from the left side in this order until it fits: tok/s, effort, the word ` subagents` (leaving `3 ▾`), then cut the model with `…` (min 12 columns). Under 52 columns the three mode buttons become one `Select` showing the current mode (`Full ▾`).
+Width: the right side (7, 8) never truncates. Drop from the left side in this order until it fits: tok/s, effort, the word ` subagents` (leaving `3 ▾`), then cut the model with `…` (min 12 columns). Under 52 columns the two buttons become one `Select` showing the current choice (`On ▾`).
 
 ### Notice line
 
@@ -128,7 +128,7 @@ Below the worker rows, indented 2. Labels bold in a 16-column column, value besi
 ```
 
 - Model: `Input` filter (placeholder dim), then a list of up to 8 rows that scrolls. Cursor row `›` bold accent; saved model ends in ` ✓` green. `local`/`cloud` dim in a right column. A saved model Ollama no longer lists stays at the bottom, grey, `(unavailable)`; the row's mark turns red. Only tool-capable models are listed. States in place of the list: `Loading models…` dim; `No models match "xyz"` dim; not connected: `Can't list models. Check the address below.` red.
-- Effort: only when the model has efforts; one choice per role in Subagents/Full (`Effort` for the chat, `Subagent effort` below it) or `Thinking  On  Off`.
+- Effort: only when the model has efforts; one `Effort` choice for Ollama agents, or `Thinking  On  Off`.
 - Advanced: Button `Advanced ▸` collapsed (default) / `▾`, bold.
 - Context length: choices up to the model's limit; ` (Default)` and ` (running)` dim right after their value (one value can carry both). Narrow: one choice per line.
 - Ollama address: `Input`, then status: `● Connected` green, `● Not connected` red, `… Checking` dim; then Button `Refresh` dim. Saved on Enter.
@@ -138,4 +138,4 @@ Below the worker rows, indented 2. Labels bold in a 16-column column, value besi
 ### Coexistence with the band and /team
 
 - The band keeps the task; this row keeps routing. Neither repeats the other: no task title here, no model or tok/s in the band.
-- /team: a routed agent's line 2 becomes `<type in its color> · Ollama <model>` with `Ollama` in accent and the model dim, the same column as Claude models. In Full the lead line reads `Lead Ollama <model>: …`. Routed tokens show without a `≈$` cost (`12.4K tok · m:ss`).
+- /team: a routed agent's line 2 becomes `<type in its color> · Ollama <model>` with `Ollama` in accent and the model dim, the same column as Claude models. Routed tokens show without a `≈$` cost (`12.4K tok · m:ss`).

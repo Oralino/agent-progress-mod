@@ -40,30 +40,29 @@ from a subagent's first brief: a tool asked for only in a later message to that 
 
 ## Ollama routing (optional)
 
-Run your subagents, or the whole conversation, on an Ollama model, local or Ollama Cloud. It is
-**Off** until you turn it on, and with it Off the mod sends nothing to Ollama.
+Ollama is one more model an agent can run on, next to opus, sonnet and haiku. It is **Off** until you
+turn it on, and with it Off the mod sends nothing to Ollama. The conversation always stays on Claude.
 
-| Mode | Conversation | Subagents |
-|---|---|---|
-| **Off** (default) | Claude | Claude |
-| **Subagents** | Claude | Ollama model |
-| **Full** | Ollama model | Ollama model |
+| | Models an agent can use |
+|---|---|
+| **Off** (default) | opus, sonnet, haiku. An agent whose model is `ollama` runs on Sonnet instead, with a notice above the prompt (once per agent). |
+| **On** | opus, sonnet, haiku, and `ollama` (the model saved in `/ollama`) or an Ollama model id |
 
 ```text
 /ollama                Open the settings (model, effort, context length, address, response speed)
-/ollama model          Open the model picker
+/ollama on             Make the Ollama model available to agents
+/ollama off            Claude only (keeps the saved model)
+/ollama model          Open the model menu
 /ollama model MODEL    Use MODEL, e.g. /ollama model llama3.1:8b
-/ollama subagent       Ollama for subagents, Claude for the conversation
-/ollama full           Ollama for the conversation and its subagents
-/ollama off            Claude for both (keeps the saved model)
 /ollama status         Show the current setup
-/ollama cleanup        Remove the mod's rows from Claude's /model picker
+/ollama cleanup        Remove /model picker rows an older version added
 ```
 
-The modes are bulk switches. To make a single agent an Ollama agent in any mode (even Off), put
-`model: ollama` in its definition (or pass `model: ollama` to the Agent tool): `ollama` means the model
-saved in `/ollama`. A specific Ollama model id, e.g. `model: llama3.1:8b`, runs that model. Every other
-agent follows the mode: Claude when Off, Ollama when Subagents or Full. Routing applies per session.
+To make an agent an Ollama agent, put `model: ollama` in its definition (or pass `model: ollama` to the
+Agent tool): `ollama` means the model saved in `/ollama`. A specific Ollama model id, e.g.
+`model: llama3.1:8b`, runs that model. With Ollama On the lead is told it can start such agents for cheap
+text work; every other agent stays on Claude. Routing applies per session. An agent keeps the model it
+started on: switching Ollama on or off affects agents started after the switch.
 
 Needs Ollama running (default `http://127.0.0.1:11434`, or `OLLAMA_HOST`, or the address in
 settings) and a model with tool support and at least 64K of context in Ollama: Claude Code's
@@ -72,12 +71,11 @@ Ollama's default, so make a copy with `PARAMETER num_ctx 65536` if it is set low
 same value under Advanced. Small models (around 8B) route fine but struggle to use the tools. Cloud models need `ollama signin`; when the address is
 `https://ollama.com` the mod sends `OLLAMA_API_KEY` there and nowhere else. New chats start with your
 last setup; a resumed chat keeps its own. If Ollama can't answer a routed request, the request stops
-with a notice above the prompt. It never falls back to Claude without telling you.
+with a notice above the prompt. With Ollama On it never falls back to Claude without telling you.
 
-With Node.js 22.18 or later on PATH, the terminal also lists your Ollama models in Claude's `/model`
-picker, and Desktop reads the Ollama app's default context length. Without Node both are skipped.
-The picker rows are written to `~/.claude/settings.json`; rows you added or edited are never touched.
-Run `/ollama cleanup` before uninstalling to remove them.
+With Node.js 22.18 or later on PATH, Desktop reads the Ollama app's default context length; without
+Node that is skipped. Older versions (before 0.10.0) added Ollama rows to Claude's `/model` picker in
+`~/.claude/settings.json`; run `/ollama cleanup` to remove them (rows you added or edited are never touched).
 
 Ollama routing stays inactive when Claude Code was started by Ollama's own launcher.
 

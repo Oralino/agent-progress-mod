@@ -860,9 +860,7 @@ export const register: Register = (on, options) => {
           </Text>
         )}
         <Text dimColor>
-          {lead.ollamaModel
-            ? `Lead Ollama ${lead.ollamaModel}: ${showTokens(lead.tokens)} tok · Team: ${showTokens(team.tokens)} tok ≈${showCost(team.costUsd)}`
-            : `Lead ${showModel(lead.model)}: ${showTokens(lead.tokens)} tok ≈${showCost(lead.costUsd)} · Team: ${showTokens(team.tokens)} tok ≈${showCost(team.costUsd)}`}
+          {`Lead ${showModel(lead.model)}: ${showTokens(lead.tokens)} tok ≈${showCost(lead.costUsd)} · Team: ${showTokens(team.tokens)} tok ≈${showCost(team.costUsd)}`}
         </Text>
         <Box height={1} />
         {runs.length === 0 && planned.length === 0 && <Text>No subagents yet.</Text>}

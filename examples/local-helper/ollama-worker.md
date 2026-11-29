@@ -1,6 +1,6 @@
 ---
 name: ollama-worker
-description: Cheap text worker that runs on the local Ollama model chosen with /ollama model NAME. Use for summaries, first drafts of docs or comments, and extraction from files the brief names, when the answer is read by the lead and does not need tools beyond reading files. It runs on Ollama in every /ollama mode, Off included, and fails with a notice if Ollama is down; it never falls back to Claude. Never edits existing files or runs commands that change anything.
+description: Cheap text worker that runs on the local Ollama model chosen with /ollama model NAME. Use for summaries, first drafts of docs or comments, and extraction from files the brief names, when the answer is read by the lead and does not need tools beyond reading files. It runs on Ollama while /ollama is on; with Ollama off it runs on Sonnet instead. Never edits existing files or runs commands that change anything.
 tools: Read, Glob, Grep, Write, mcp__team-progress__step
 model: ollama
 ---

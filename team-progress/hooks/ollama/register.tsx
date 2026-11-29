@@ -1,9 +1,9 @@
 /**
  * Ollama routing, wired into the engine: the /ollama command, per-chat settings, discovery of the
- * models Ollama serves, the /model picker catalog, the context window, and the hooks that send a
+ * models Ollama serves, the hidden model catalog, the context window, and the hooks that send a
  * routed request to Ollama (execution.ts does the sending; this file supplies what it asks for).
  *
- * Nothing here talks to Ollama while routing is Off, unless the settings panel is open or an
+ * Nothing here talks to Ollama while it is Off, unless the settings panel is open or an
  * /ollama command asks. A launcher-started session (Ollama itself is the provider) is left alone.
  */
 import { atom, read, update } from 'claude-code'
@@ -17,7 +17,7 @@ import type { Controls } from './command'
 import { getBase, runningContext, setBase, showModel } from './connection'
 import { discover } from './discovery'
 import { completeHook, fetchHook, newExecState, spawnHook, stepHook } from './execution'
-import { chatId, copyPrefs, effortFor, getPrefs, modeRoutes, resolveModel, savePrefs } from './prefs'
+import { chatId, copyPrefs, effortFor, getPrefs, resolveModel, savePrefs } from './prefs'
 import { INITIAL_ACTIVITY, INITIAL_VIEW } from './state'
 import { STORE } from './types'
 import type { ExecutionDeps, Mode, ModelInfo, OllamaActions, Prefs, Role, Route } from './types'
@@ -29,14 +29,8 @@ const viewAtom = atom({ plugin: 'team-progress', key: 'ollamaView' } as const, I
 const activityAtom = atom({ plugin: 'team-progress', key: 'ollamaActivity' } as const, INITIAL_ACTIVITY, { shape: 'ollama-activity-1' })
 // The team panel's atoms, declared here too (same keys as ../register.tsx) so this file can update them.
 const agentsAtom = atom({ plugin: 'team-progress', key: 'agents' } as const, [], { shape: 'agents-2' })
-const leadAtom = atom(
-  { plugin: 'team-progress', key: 'lead' } as const,
-  { model: '', tokens: 0, costUsd: 0 },
-  { shape: 'lead-2' },
-)
 
 const CATALOG_KEY = 'team-progress.modelCatalog'
-const PICKER_RETRIES = 3
 
 // ------------------------------------------------------------------ session facts
 
@@ -44,7 +38,6 @@ const PICKER_RETRIES = 3
 let launcher: boolean | undefined
 // What the last catalog push sent, so an unchanged list is not written again.
 let lastConfigJson = ''
-let lastPickerJson = ''
 // The model whose running context was last read, so the first accepted request refreshes it once.
 let syncedFor = ''
 // The Ollama desktop app's default context, read at most once a minute.
@@ -113,22 +106,7 @@ async function appDefaultContext($: EngineInterface): Promise<number | undefined
   return value
 }
 
-/** Puts the discovered models into the /model picker through the script (terminal only); retries while its lock is busy. */
-async function installPicker($: EngineInterface, models: ModelInfo[], isComplete: boolean): Promise<void> {
-  const json = JSON.stringify({ models: catalogRows(models), complete: isComplete })
-  if (json === lastPickerJson || !(await hasModernNode($))) return
-  for (let attempt = 0; attempt <= PICKER_RETRIES; attempt++) {
-    const res = await runScript($, 'model-picker.mjs', ['install', '--catalog-stdin'], json)
-    if (res?.exitCode === 75) {
-      await $.clock.sleep(250 * (attempt + 1)).catch(() => undefined)
-      continue
-    }
-    if (res?.exitCode === 0) lastPickerJson = json
-    return
-  }
-}
-
-/** Removes the picker rows this mod added; the line the person reads. */
+/** Removes /model picker rows an older version added (/ollama cleanup); the line the person reads. */
 async function uninstallPicker($: EngineInterface): Promise<string> {
   if (!(await hasModernNode($))) return 'Cleanup needs Node 22.18 or newer on the PATH.'
   const res = await runScript($, 'model-picker.mjs', ['uninstall'])
@@ -136,7 +114,6 @@ async function uninstallPicker($: EngineInterface): Promise<string> {
   if (res.exitCode === 3) return 'Cleanup stopped: settings.json is not valid JSON, so nothing was changed.'
   if (res.exitCode === 75) return 'Cleanup is busy (another change holds the lock). Try again in a moment.'
   if (res.exitCode !== 0) return 'Cleanup failed while reading or writing settings.json.'
-  lastPickerJson = ''
   try {
     const out = JSON.parse(res.stdout) as { changed?: boolean; removed?: number }
     return out.changed ? `Removed ${out.removed ?? 0} Ollama model(s) from the /model picker.` : 'Nothing to clean up: no Ollama models were in the /model picker.'
@@ -178,7 +155,7 @@ async function gatherFacts($: EngineInterface): Promise<{ facts: ContextFacts; m
   const base = view.connection.base
   if (!model) return { facts: {}, model: null, base, mode: view.prefs.mode }
   const info = view.models.find(m => canonicalName(m.name) === canonicalName(model))
-  const isLive = view.prefs.mode !== 'off' || view.isPanelOpen
+  const isLive = view.prefs.mode === 'on' || view.isPanelOpen
   const [running, override, appDefault] = await Promise.all([
     isLive ? runningContext($, base, model) : Promise.resolve(undefined),
     readOverride($, base, model),
@@ -192,10 +169,10 @@ async function syncContext($: EngineInterface): Promise<void> {
   const { facts, model, mode } = await gatherFacts($)
   const { options, value } = buildContextOptions(facts)
   await update($, viewAtom, v => ({ ...v, contextOptions: model ? options : [], contextValue: model ? value : 'auto' }))
-  await applyWindow($, model && mode !== 'off' && typeof value === 'number' ? [value] : [])
+  await applyWindow($, model && mode === 'on' && typeof value === 'number' ? [value] : [])
 }
 
-/** Writes the discovered models to the store, the hidden userConfig and (terminal only) the /model picker. */
+/** Writes the discovered models to the store and the hidden userConfig (the engine needs its `ollama` alias row). */
 async function publishCatalog($: EngineInterface, models: ModelInfo[], isComplete: boolean): Promise<void> {
   const picked = catalogRows(models)
   if (picked.length === 0 && !isComplete) return
@@ -208,10 +185,9 @@ async function publishCatalog($: EngineInterface, models: ModelInfo[], isComplet
       await $.config.set({ key: CATALOG_KEY, value: json })
       lastConfigJson = json
     } catch {
-      // The row is missing (older install) or refused: the picker script still works.
+      // The row is missing (older install) or refused: the alias may be unknown to the engine.
     }
   }
-  if (!desktop) await installPicker($, models, isComplete)
 }
 
 /** Asks Ollama for its models (cached unless forced), updates the view, the catalog and the window. Never throws. */
@@ -234,11 +210,9 @@ async function refreshModels($: EngineInterface, force = false): Promise<void> {
 
 /** Saves a settings change, refreshes the view and, when routing is on, the models and window. Used by the panel and /ollama. */
 async function changePrefs($: EngineInterface, patch: Partial<Prefs>): Promise<Prefs> {
-  const before = await getPrefs($)
   const prefs = await savePrefs($, patch)
   await update($, viewAtom, v => ({ ...v, prefs, notice: undefined }))
-  if (before.mode === 'full' && prefs.mode !== 'full') await update($, leadAtom, l => ({ ...l, ollamaModel: undefined }))
-  if (prefs.mode !== 'off') await refreshModels($)
+  if (prefs.mode === 'on') await refreshModels($)
   else await syncContext($)
   return prefs
 }
@@ -249,7 +223,7 @@ function makeActions($: EngineInterface): OllamaActions {
   return {
     setMode: mode => run(() => changePrefs($, { mode })),
     setModel: model => run(() => changePrefs($, { model })),
-    setEffort: (role: Role, effort) => run(() => changePrefs($, role === 'subagent' ? { subagentEffort: effort } : { fullEffort: effort })),
+    setEffort: effort => run(() => changePrefs($, { subagentEffort: effort })),
     setContext: value =>
       run(async () => {
         const { facts, model, base } = await gatherFacts($)
@@ -336,14 +310,15 @@ async function markRun($: EngineInterface, agentId: string, name: string): Promi
 /** The routing callbacks execution.ts calls, bound to this call's `$`. */
 export function makeDeps($: EngineInterface): ExecutionDeps {
   return {
+    // Route for a loop: only a subagent, only while Ollama is on, only when its model is `ollama` or an Ollama id.
     async routeFor(agentId, agentModel) {
       const role: Role = agentId === undefined ? 'conversation' : 'subagent'
       const [prefs, base, id] = await Promise.all([getPrefs($), getBase($), chatId($)])
       const none: Route = { chatId: id, role, model: '', base }
-      // An agent whose model is `ollama` or an Ollama id runs on Ollama in every mode; the rest follow the mode.
-      const alias = role === 'subagent' && isOllamaAlias(agentModel)
-      const own = role === 'subagent' && !alias && !!agentModel && (await isKnownOllamaModel($, agentModel))
-      if (!alias && !own && !modeRoutes(prefs.mode, role)) return none
+      // The conversation never runs on Ollama. An agent does only while Ollama is on and its model is `ollama` or an Ollama id.
+      if (role !== 'subagent' || prefs.mode !== 'on' || !agentModel) return none
+      const own = !isOllamaAlias(agentModel) && (await isKnownOllamaModel($, agentModel))
+      if (!own && !isOllamaAlias(agentModel)) return none
       let models = (await read($, viewAtom)).models
       if (!prefs.model && models.length === 0) models = (await discover($, base)).models
       const model = own ? agentModel : resolveModel(prefs, models)
@@ -351,17 +326,23 @@ export function makeDeps($: EngineInterface): ExecutionDeps {
         await update($, viewAtom, v => ({ ...v, notice: 'No Ollama model found. Pick one with /ollama model.' }))
         return none
       }
-      return { chatId: id, role, model, effort: effortFor(prefs, role), base }
+      return { chatId: id, role, model, effort: effortFor(prefs), base }
     },
 
     isOllamaModel: model => isKnownOllamaModel($, model),
 
+    async isOn() {
+      return (await getPrefs($)).mode === 'on'
+    },
+
+    async onFallback(label) {
+      await update($, viewAtom, v => ({ ...v, notice: `Ollama is off: ${label} ran on Sonnet. Turn it on with /ollama on.` }))
+    },
+
     async onAccepted(route, agentId) {
       await update($, viewAtom, v => (v.notice === undefined ? v : { ...v, notice: undefined }))
       const name = displayName(route.model)
-      if (agentId === undefined) {
-        await update($, leadAtom, l => ({ ...l, ollamaModel: name }))
-      } else {
+      if (agentId !== undefined) {
         await changeWorkers($, rows => markRunning(upsertWorker(rows, { agentId, model: route.model }), agentId))
         await markRun($, agentId, name)
       }
@@ -387,19 +368,8 @@ export function makeDeps($: EngineInterface): ExecutionDeps {
 }
 
 const AGENT_NOTE =
-  'Ollama routing is on: subagents started with the Agent tool run on an Ollama model the person chose. ' +
-  'Use the Agent tool normally and leave out its `model` argument.'
-
-/** Applies a /model pick: an Ollama model turns Full on with that model; a Claude model ends Full. */
-export async function followModelSwitch($: EngineInterface, toModel: string): Promise<void> {
-  const view = await read($, viewAtom)
-  if (await isKnownOllamaModel($, toModel)) {
-    const known = view.models.find(m => canonicalName(m.name) === canonicalName(toModel))
-    await changePrefs($, { model: known?.name ?? toModel, mode: 'full' })
-  } else if ((await getPrefs($)).mode === 'full') {
-    await changePrefs($, { mode: 'off' })
-  }
-}
+  'Ollama is on: besides opus, sonnet and haiku, an agent can run on the Ollama model the person chose. ' +
+  'Start an agent whose definition says `model: ollama` (for example `ollama-worker`) for cheap text work such as summaries, drafts and extraction. Other agents stay on Claude.'
 
 type RowInput = Parameters<EngineInterface['ui']['resolve']>[0] & { props: { bodyColumns: number } }
 
@@ -437,15 +407,15 @@ export async function ollamaStart($: EngineInterface): Promise<void> {
     if (await skip($)) return
     await $.command.register({
       name: 'ollama',
-      description: 'Run the conversation or its subagents on Ollama models',
-      argumentHint: '[model [MODEL] | full | subagent | off | status | cleanup]',
+      description: 'Make an Ollama model available to agents',
+      argumentHint: '[on | off | model [MODEL] | status | cleanup]',
     })
     await restoreWindow($) // a stale ownership from an earlier load
     exec.isLeanOff = (await $.store.get(STORE.leanOff).catch(() => undefined)) === true
     const [prefs, base, speed] = await Promise.all([getPrefs($), getBase($), $.store.get(STORE.showSpeed).catch(() => undefined)])
     await update($, viewAtom, () => ({ ...INITIAL_VIEW, prefs, connection: { base, isConnected: false }, showSpeed: speed === true }))
     await update($, activityAtom, () => INITIAL_ACTIVITY)
-    if (prefs.mode !== 'off') background(() => refreshModels($))
+    if (prefs.mode === 'on') background(() => refreshModels($))
   } catch {
     // The feature is optional; the session starts regardless.
   }
@@ -473,7 +443,7 @@ export async function ollamaCompose<R extends { sections: readonly { id: string;
   try {
     if (await skip($)) return composed
     if (e.traits.some(t => t === 'bare' || t === 'teammate' || t === 'analysis') || !e.tools.includes('Agent')) return composed
-    if ((await getPrefs($)).mode === 'off') return composed
+    if ((await getPrefs($)).mode !== 'on') return composed
     return { ...composed, sections: [...composed.sections, { id: 'team-progress:ollama', scope: 'session' as const, text: AGENT_NOTE }] }
   } catch {
     return composed
@@ -530,7 +500,7 @@ export async function ollamaComplete($: EngineInterface, e: CompleteArgs[1], nex
 
 // ------------------------------------------------------------------- register
 
-/** The hooks no other part of the mod hooks: session end, /ollama and new-chat commands, /model follow, config row, http. */
+/** The hooks no other part of the mod hooks: session end, /ollama and new-chat commands, config row, http. */
 export const register: Register = on => {
   on('session.end', async ($, e, next) => {
     try {
@@ -565,16 +535,6 @@ export const register: Register = on => {
   on('command.run', { command: 'ollama' }, async ($, e, next) => {
     if (await skip($)) return next(e)
     return runOllamaCommand(e.args, makeControls($))
-  }).catch(($, e, next) => next(e))
-
-  on('classic.PostModelSwitch', async ($, e, next) => {
-    const out = await next(e)
-    try {
-      if (!(await skip($)) && (e.source === 'command' || e.source === 'picker')) await followModelSwitch($, e.to_model)
-    } catch {
-      // The switch itself already happened.
-    }
-    return out
   }).catch(($, e, next) => next(e))
 
   // The catalog row is the mod's own bookkeeping: keep it out of /config.

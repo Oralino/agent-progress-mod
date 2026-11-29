@@ -14,14 +14,14 @@ Show, inside Claude Code, what the main session (the lead) and its subagents are
 - **Helper calls in /team** (0.6.1): a Bash call of the `local-llm.ps1` helper shows as a row of its own (`gateway` for an OpenAI-compatible gateway since 0.9.0, `local-llm` for local models), with its model, `0 tok · free` and running/done/failed.
 - **Reporting tools**: `progress` (lead only) and `step` (subagents only).
 - **Agent colors**: every agent type has its own color, never shared, kept across runs and sessions.
-- **Ollama routing** (0.6.0): send the conversation and/or subagents to an Ollama model, local or cloud.
-  - Modes: **Off** (default; Claude for both), **Subagents** (Claude runs the conversation, Ollama runs subagents), **Full** (Ollama for both).
-  - Model picker (local and cloud models with tool support, searchable), effort per role, context length (64K to 1M up to the model's limit, plus the running and default values), Ollama address, response speed (tok/s, off by default, applies across chats), request usage.
+- **Ollama routing** (0.6.0; On/Off since 0.10.0): Ollama is one more model an agent can run on, local or cloud.
+  - Modes: **Off** (default; Claude only; an agent whose model is `ollama` or an Ollama id runs on Sonnet instead, with a notice once per agent) and **On** (such an agent runs on Ollama). The conversation never runs on Ollama. Stored `subagent` and `full` modes read as On.
+  - Model picker (local and cloud models with tool support, searchable), effort for Ollama agents, context length (64K to 1M up to the model's limit, plus the running and default values), Ollama address, response speed (tok/s, off by default, applies across chats), request usage.
   - New chats inherit the last saved setup; a resumed chat restores its own. `/clear`, `/new` and branches keep the setup.
-  - `/ollama` opens the settings; subcommands `model [MODEL]`, `full`, `subagent`, `off`, `status`, `cleanup`.
+  - `/ollama` opens the settings; subcommands `on`, `off`, `model [MODEL]`, `status`, `cleanup` (removes `/model` picker rows an older version added).
   - A failed routed request is denied with a visible notice; it never falls back to Claude silently.
-  - With Node.js 22.18+ on PATH (terminal only): Ollama models also appear in Claude's `/model` picker, and on Desktop the Ollama app's default context length is read. Without Node both are skipped quietly.
-  - Per-agent choice (0.8.0): an agent whose `model` is `ollama` (the model saved in `/ollama`) or an Ollama model id runs on Ollama in every mode, Off included; other agents follow the mode. The modes are bulk switches.
+  - With Node.js 22.18+ on PATH: on Desktop the Ollama app's default context length is read; without Node it is skipped quietly. The `/model` picker rows of 0.6 to 0.9 are no longer written.
+  - Per-agent choice (0.8.0): an agent whose `model` is `ollama` (the model saved in `/ollama`) or an Ollama model id runs on Ollama while Ollama is On (on Sonnet when Off); other agents stay on Claude.
   - Inactive when Claude Code was started by Ollama's own launcher.
 
 ## Owner decisions
@@ -37,7 +37,7 @@ Show, inside Claude Code, what the main session (the lead) and its subagents are
 
 In: the band, the panel, the two tools, Ollama routing, the lead's system prompt guide, the step request in subagent briefs, cost estimates.
 
-Out: billing data (costs are estimates), changing agents' tool lists (the mod can't), backends other than Ollama, anything outside Claude Code except the opt-in `/model` picker rows in `~/.claude/settings.json`.
+Out: billing data (costs are estimates), changing agents' tool lists (the mod can't), backends other than Ollama, anything outside Claude Code (older versions wrote `/model` picker rows to `~/.claude/settings.json`; `/ollama cleanup` removes them).
 
 ## Acceptance criteria
 

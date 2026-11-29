@@ -4,7 +4,7 @@ import { canonicalName, displayName } from './catalog'
 import { resolveModel } from './prefs'
 import type { Mode, ModelInfo, Prefs } from './types'
 
-export const USAGE = 'Usage: /ollama [model [NAME] | full | subagent | off | status | cleanup]'
+export const USAGE = 'Usage: /ollama [on | off | model [NAME] | status | cleanup]'
 
 /** What the command needs from the rest of the feature. */
 export type Controls = {
@@ -13,7 +13,7 @@ export type Controls = {
   /** What discovery knows; `fresh` asks Ollama now, else only what is already known. `isConnected` false: the list may be stale or empty. */
   models: (fresh: boolean) => Promise<{ models: ModelInfo[]; isConnected: boolean }>
   openPanel: (menu?: 'model') => Promise<void>
-  /** Removes the models this mod put in the /model picker; returns a line for the person. */
+  /** Removes /model picker rows an older version added; returns a line for the person. */
   cleanup: () => Promise<string>
 }
 
@@ -29,12 +29,12 @@ export function findModel(models: ModelInfo[], typed: string): ModelInfo | undef
   )
 }
 
-/** 'Ollama · Full · llama3.1:8b · effort High', or 'Ollama routing is Off'. */
+/** The /ollama status text: 'Ollama is On · llama3.1:8b · effort High: ...' or 'Ollama is Off: ...'. */
 export function statusLine(prefs: Prefs, models: ModelInfo[]): string {
-  if (prefs.mode === 'off') return 'Ollama routing is Off'
+  if (prefs.mode === 'off') return 'Ollama is Off: agents run on Claude only'
   const model = resolveModel(prefs, models)
-  const effort = prefs.mode === 'full' ? prefs.fullEffort : prefs.subagentEffort
-  return `Ollama · ${cap(prefs.mode)} · ${model ? displayName(model) : 'no model yet'} · effort ${effort ? cap(effort) : 'Default'}`
+  const effort = prefs.subagentEffort
+  return `Ollama is On · ${model ? displayName(model) : 'no model yet'} · effort ${effort ? cap(effort) : 'Default'}: agents with model: ollama run on it`
 }
 
 /** Runs one /ollama command line; returns the text to show (empty object when a panel opened). */
@@ -62,7 +62,7 @@ export async function runOllamaCommand(args: string, ctl: Controls): Promise<{ t
     await ctl.savePrefs({ model: typed })
     return { text: `Ollama model set to ${typed}. (Ollama could not be reached, so the name was not checked.)` }
   }
-  if (verb === 'full' || verb === 'subagent' || verb === 'off') {
+  if (verb === 'on' || verb === 'off') {
     if (rest.length > 0) return { text: `/ollama ${verb} takes no arguments. ${USAGE}` }
     const prefs = await ctl.savePrefs({ mode: verb as Mode })
     return { text: statusLine(prefs, (await ctl.models(false)).models) }

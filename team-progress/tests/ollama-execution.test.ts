@@ -88,10 +88,15 @@ function deps(route: Partial<Route>, overrides: Partial<ExecutionDeps> = {}) {
   const failures: string[] = []
   const accepted: string[] = []
   const usage: number[] = []
+  const fallbacks: string[] = []
   const full: Route = { chatId: 'c1', role: 'conversation', model: 'llama3.1:8b', base: 'http://127.0.0.1:11434', ...route }
   const d: ExecutionDeps = {
     routeFor: async agentId => ({ ...full, role: agentId ? 'subagent' : 'conversation' }),
     isOllamaModel: async m => m === 'llama3.1:8b',
+    isOn: async () => true,
+    onFallback: async label => {
+      fallbacks.push(label)
+    },
     onAccepted: async r => {
       accepted.push(r.model)
     },
@@ -104,7 +109,7 @@ function deps(route: Partial<Route>, overrides: Partial<ExecutionDeps> = {}) {
     show: async (_b, name) => (name === 'qwen3:8b' ? THINKER : name === 'llama3.1:8b' ? INFO : { error: 'model not found' }),
     ...overrides,
   }
-  return { d, failures, accepted, usage }
+  return { d, failures, accepted, usage, fallbacks }
 }
 
 const ENGINE_URL = 'https://api.anthropic.com/v1/messages?beta=true'
@@ -306,7 +311,9 @@ test('an Ollama model with no active route is denied', async () => {
   const ex = makeExecution(deps({ model: '' }).d)
   const calls: Call[] = []
   const res = await inStep($, ex, conversation({ model: 'llama3.1:8b' }), calls)
-  expect(res.deny).toContain('no Ollama route')
+  expect(res.deny).toContain('could not be used')
+  expect(res.deny).not.toContain('/model')
+  expect(res.deny).toContain('/ollama status')
   expect(calls.length).toBe(0)
 })
 
@@ -358,19 +365,19 @@ test("a new subagent's first request marked as a thread is sent whole, not rebui
 
 const SPAWN_ORIGIN = { origin: { plugin: 'engine', tier: 'core' } }
 
-/** A routeFor like register.tsx's: `ollama` or an Ollama id routes in any mode, the others follow `mode`. */
-function byModel(mode: 'off' | 'subagent' | 'full'): ExecutionDeps['routeFor'] {
+/** A routeFor like register.tsx's with Ollama on: only `ollama` or an Ollama id routes, and never the conversation. */
+function byModel(): ExecutionDeps['routeFor'] {
   return async (agentId, agentModel) => ({
     chatId: 'c1',
     role: agentId ? 'subagent' : 'conversation',
-    model: agentModel === 'ollama' ? 'llama3.1:8b' : agentModel === 'qwen3:8b' ? 'qwen3:8b' : mode !== 'off' ? 'llama3.1:8b' : '',
+    model: !agentId ? '' : agentModel === 'ollama' ? 'llama3.1:8b' : agentModel === 'qwen3:8b' ? 'qwen3:8b' : '',
     base: 'http://127.0.0.1:11434',
   })
 }
 
-test('an agent with model ollama goes to Ollama in Off mode and is never sent to Claude; a Claude one stays', async () => {
+test('with Ollama on, an agent with model ollama goes to Ollama and is never sent to Claude; a Claude one stays', async () => {
   const { $ } = services()
-  const { d, accepted } = deps({}, { routeFor: byModel('off') })
+  const { d, accepted } = deps({}, { routeFor: byModel() })
   const ex = makeExecution(d)
   const spawn = (id: string, agentModel: string, resolved: string) =>
     ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'engineer', model: agentModel } as never, Object.assign(async () => ({ agentId: id, model: resolved }), SPAWN_ORIGIN) as never)
@@ -400,12 +407,12 @@ test('an agent with model ollama goes to Ollama in Off mode and is never sent to
   expect(accepted).toEqual(['llama3.1:8b'])
 })
 
-test('a specific Ollama id routes to that id; Subagents mode routes the rest as before', async () => {
+test('a specific Ollama id routes to that id; a plain Claude agent is not routed', async () => {
   const { $ } = services()
   const routed: string[] = []
   const { d } = deps({}, {
     routeFor: async (id, m) => {
-      const r = await byModel('subagent')(id, m)
+      const r = await byModel()(id, m)
       routed.push(r.model)
       return r
     },
@@ -415,7 +422,7 @@ test('a specific Ollama id routes to that id; Subagents mode routes the rest as 
   await spawn('a', 'qwen3:8b')
   await spawn('b', 'claude-haiku-5-5')
   await spawn('c', 'ollama')
-  expect(routed).toEqual(['qwen3:8b', 'llama3.1:8b', 'llama3.1:8b'])
+  expect(routed).toEqual(['qwen3:8b', '', 'llama3.1:8b'])
 })
 
 test('a fork found by e.fork is left alone by Lean, and its spawn model reaches routeFor', async () => {
@@ -531,4 +538,59 @@ test('a stopped Ollama is reported in plain words, and the request is not sent t
   expect(res.deny).toContain('Ollama not reachable at http://127.0.0.1:11434')
   expect(res.deny).toContain('/ollama off')
   expect(failures.length).toBe(1)
+})
+
+test('with Ollama off, an agent spawned with model ollama is passed on as sonnet and noted once', async () => {
+  const { $ } = services()
+  const { d, fallbacks } = deps({ model: '' }, { isOn: async () => false })
+  const ex = makeExecution(d)
+  const seen: (string | undefined)[] = []
+  const next = Object.assign(async (e: { model?: string }) => (seen.push(e.model), { agentId: 'w1', model: 'claude-sonnet-5-5' }), SPAWN_ORIGIN)
+  await ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'ollama-worker', model: 'ollama' } as never, next as never)
+  await ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'engineer', model: 'claude-haiku-5-5' } as never, next as never)
+  expect(seen).toEqual(['sonnet', 'claude-haiku-5-5'])
+  expect(fallbacks).toEqual(['ollama-worker'])
+})
+
+test('with Ollama off, a request naming ollama is sent to Sonnet with one notice per agent', async () => {
+  const { $ } = services()
+  const { d, fallbacks, failures } = deps({ model: '' }, { isOn: async () => false })
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  const res = await inStep($, ex, conversation({ model: 'ollama' }), calls, { agentId: 'w9' })
+  await inStep($, ex, conversation({ model: 'ollama' }), calls, { agentId: 'w9' })
+  expect(res.value?.ok).toBe(true)
+  expect(failures.length).toBe(0)
+  expect(calls[0]?.url).toBe(ENGINE_URL)
+  expect((JSON.parse(calls[0]!.init!.body as string) as Body).model).toBe('claude-sonnet-5-5')
+  expect(fallbacks.length).toBe(1)
+})
+
+test('with Ollama on, the conversation is never routed', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({}, { routeFor: byModel() }).d)
+  const calls: Call[] = []
+  await inStep($, ex, conversation(), calls)
+  expect(calls[0]?.url).toBe(ENGINE_URL)
+})
+
+test('an agent swapped to Sonnet at spawn gets no second notice from its requests', async () => {
+  const { $ } = services()
+  const { d, fallbacks } = deps({ model: '' }, { isOn: async () => false })
+  const ex = makeExecution(d)
+  const next = Object.assign(async () => ({ agentId: 'w5', model: 'claude-sonnet-5-5' }), SPAWN_ORIGIN)
+  await ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'ollama-worker', model: 'ollama' } as never, next as never)
+  await inStep($, ex, conversation({ model: 'ollama' }), [], { agentId: 'w5' })
+  expect(fallbacks).toEqual(['ollama-worker'])
+})
+
+test('an auxiliary request naming an Ollama model goes to Sonnet in either mode', async () => {
+  for (const on of [true, false]) {
+    const { $ } = services()
+    const ex = makeExecution(deps({ model: '' }, { isOn: async () => on }).d)
+    const calls: Call[] = []
+    const res = await inStep($, ex, conversation({ model: 'ollama' }), calls, { agentId: 'w6', headers: { 'X-Claude-Code-Request-Class': 'auxiliary' } })
+    expect(res.deny).toBeUndefined()
+    expect((JSON.parse(calls[0]!.init!.body as string) as Body).model).toBe('claude-sonnet-5-5')
+  }
 })

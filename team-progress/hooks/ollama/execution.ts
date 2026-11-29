@@ -5,6 +5,7 @@
 import type { EngineInterface, EventName, Hook } from 'claude-code'
 
 import { isOllamaCom } from './address'
+import { isOllamaAlias } from './catalog'
 import { applyLean, briefOf, isOpeningRequest, leanDrop } from './lean'
 import {
   type Body,
@@ -24,6 +25,8 @@ import {
 import { type ExecutionDeps, type ModelInfo, type Route, STORE } from './types'
 
 const MAIN = 'main'
+/** Sonnet; used when an agent's definition names Ollama while Ollama is off. */
+const FALLBACK_MODEL = 'claude-sonnet-5-5'
 const MAX_TEMPLATES = 8
 const SHOW_TTL_MS = 60_000
 
@@ -58,13 +61,16 @@ export type ExecState = {
   models: Map<string, string>
   /** Forks share their parent's prompt cache, so their tools are never trimmed. */
   forks: Set<string>
+  /** Per agent: the name shown in the "ran on Sonnet" notice, and whether that notice was already given. */
+  labels: Map<string, string>
+  noted: Set<string>
   /** The person turned lean subagent requests off (`/team lean off`). */
   isLeanOff?: boolean
 }
 
 /** A fresh, empty state. */
 export function newExecState(): ExecState {
-  return { loops: new Map(), lastWhole: new Map(), templates: new Map(), shown: new Map(), lean: new Map(), models: new Map(), forks: new Set() }
+  return { loops: new Map(), lastWhole: new Map(), templates: new Map(), shown: new Map(), lean: new Map(), models: new Map(), forks: new Set(), labels: new Map(), noted: new Set() }
 }
 
 /** Runs an injected callback without letting its failure reach the engine. */
@@ -222,7 +228,7 @@ async function sendToOllama(
   const info = await showCached(deps, st, route.base, route.model, await $.clock.now())
   if ('error' in info) {
     const unreachable = 'isUnreachable' in info && info.isUnreachable === true
-    return fail(deps, $, state, agentId, unreachable ? `${failureText(undefined, route.base, route.model)}. Start Ollama, or turn routing off with /ollama off.` : `Ollama ${route.model}: ${info.error}`)
+    return fail(deps, $, state, agentId, unreachable ? `${failureText(undefined, route.base, route.model)}. Start Ollama, or turn it off with /ollama off (Ollama agents then run on Sonnet).` : `Ollama ${route.model}: ${info.error}`)
   }
 
   const isCom = isOllamaCom(route.base)
@@ -287,8 +293,21 @@ async function fetchHook(deps: ExecutionDeps, st: ExecState, $: EngineInterface,
       return await sendToOllama(deps, st, $, state, loop, body, next, keep)
     }
 
-    if (!isAux && body.model && (!state || !state.route.model) && (await deps.isOllamaModel(body.model))) {
-      return { deny: `${body.model} is an Ollama model but no Ollama route is active. Turn routing on with /ollama, or pick a Claude model with /model.` }
+    // An auxiliary request (a summary, a side query) never goes to Ollama: one that names an Ollama model goes to Sonnet.
+    if (isAux && body.model && (isOllamaAlias(body.model) || (await deps.isOllamaModel(body.model)))) {
+      return next({ ...e, init: { ...e.init, body: JSON.stringify({ ...body, model: FALLBACK_MODEL }) } })
+    }
+
+    if (!isAux && body.model && (!state || !state.route.model) && (isOllamaAlias(body.model) || (await deps.isOllamaModel(body.model)))) {
+      if (await deps.isOn()) return { deny: `${body.model} is an Ollama model but Ollama could not be used. Check /ollama status.` }
+      // Ollama is off: the request goes to Sonnet, and the person is told once per agent.
+      if (!st.noted.has(loop)) {
+        if (st.noted.size >= MAX_LEAN_LOOPS) st.noted.clear()
+        st.noted.add(loop)
+        await safe(() => deps.onFallback(st.labels.get(loop) ?? 'An agent'))
+      }
+      const sonnet = JSON.stringify({ ...body, model: FALLBACK_MODEL })
+      return next({ ...e, init: { ...e.init, body: sonnet } })
     }
 
     // Unsigned thinking only comes from Ollama replies; leave other requests exactly as they are.
@@ -352,13 +371,39 @@ async function* stepHook(deps: ExecutionDeps, st: ExecState, e: HookArgs<'turn.s
   return result
 }
 
-/** agent.spawn: a new worker takes its route now, by its model (an `ollama` agent goes to Ollama in any mode); a resumed one still running keeps its own. */
+/**
+ * agent.spawn: a new worker takes its route now, by its model (an `ollama` agent goes to Ollama while it is on);
+ * with Ollama off, an `ollama` or Ollama-id model is swapped for 'sonnet' before the engine sees it and a notice is
+ * queued. A resumed worker still running keeps its own route.
+ */
 async function spawnHook(deps: ExecutionDeps, st: ExecState, e: HookArgs<'agent.spawn'>[1], next: HookArgs<'agent.spawn'>[2]) {
-  const result = await next(e)
+  let fellBack = false
+  let spawned = e
   try {
+    if (e.model && (isOllamaAlias(e.model) || (await deps.isOllamaModel(e.model))) && !(await deps.isOn())) {
+      fellBack = true
+      spawned = { ...e, model: 'sonnet' }
+    }
+  } catch {
+    // The engine gets the event as it was.
+  }
+  const result = await next(spawned)
+  try {
+    if (result.agentId) {
+      const label = e.subagentType || e.description || 'An agent'
+      if (st.labels.size >= MAX_LEAN_LOOPS) {
+        const oldest = st.labels.keys().next().value
+        if (oldest !== undefined) st.labels.delete(oldest)
+      }
+      st.labels.set(result.agentId, label)
+      if (fellBack) {
+        st.noted.add(result.agentId)
+        await safe(() => deps.onFallback(label))
+      }
+    }
     if (result.agentId && (e.fork === true || e.subagentType === 'fork')) st.forks.add(result.agentId)
     // The Agent tool's own `ollama` alias wins over what the engine resolved it to (it may not know the alias).
-    const agentModel = e.model?.trim().toLowerCase() === 'ollama' ? e.model : result.model || e.model
+    const agentModel = isOllamaAlias(spawned.model) ? spawned.model : result.model || spawned.model
     if (result.agentId && agentModel) {
       if (st.models.size >= MAX_LEAN_LOOPS) {
         const oldest = st.models.keys().next().value
@@ -390,6 +435,8 @@ async function completeHook(deps: ExecutionDeps, st: ExecState, $: EngineInterfa
     if (e.agentId !== undefined) {
       st.loops.delete(loop)
       st.lastWhole.delete(loop)
+      st.labels.delete(loop)
+      st.noted.delete(loop)
       if (state) {
         const key = STORE.template(state.route.chatId, loop)
         st.templates.delete(key)

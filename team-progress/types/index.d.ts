@@ -1,9 +1,8 @@
 // Ollama routing state. The plugin's types file must stand alone (no imports), so these shapes
 // are written out here; hooks/ollama/types.ts holds the same shapes for the code that uses them.
 export type OllamaPrefs = {
-  mode: 'off' | 'subagent' | 'full'
+  mode: 'off' | 'on'
   model: string | null
-  fullEffort?: string
   subagentEffort?: string
 }
 
@@ -102,8 +101,6 @@ export type Lead = {
   model: string
   tokens: number
   costUsd: number
-  /** The Ollama model answering the lead (Full mode); cleared when the lead goes back to Claude. */
-  ollamaModel?: string
 }
 
 export type Panel = {

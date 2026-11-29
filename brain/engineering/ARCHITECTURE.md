@@ -17,7 +17,7 @@ team-progress/
   hooks/hooks.json                { "modules": ["./register.tsx"] }
   hooks/register.tsx              the band, the panel, the tools; calls into ollama/ from its hooks
   hooks/ollama/                   Ollama routing (one file per concern, see below)
-  scripts/model-picker.mjs        adds/removes our rows in ~/.claude/settings.json modelPicker.options (Node 22.18+)
+  scripts/model-picker.mjs        removes our rows from ~/.claude/settings.json modelPicker.options (Node 22.18+); only `uninstall` is called now, by /ollama cleanup
   scripts/ollama-app-context.mjs  reads the Ollama app's default context length (node:sqlite, read only)
   types/index.d.ts                state contract (PluginState["team-progress"]); it may not import, so the
                                   Ollama shapes are written out again here: keep them in step with hooks/ollama/types.ts
@@ -61,7 +61,7 @@ Cost is estimated per request from a price table (USD per million tokens: input,
 
 ## Ollama routing
 
-The engine allows one hooks module per plugin and one unfiltered hook per event, so `register.tsx` keeps those hooks and calls the Ollama handlers (`ollamaStart`, `ollamaCompose`, `ollamaSubmit`, `ollamaStep`, `ollamaSpawn`, `ollamaComplete`) from them. `ollama/register.tsx` adds `session.end`, `command.run` (clear/new/branch/ollama), `classic.PostModelSwitch`, `config.describe` and `http.fetch`.
+The engine allows one hooks module per plugin and one unfiltered hook per event, so `register.tsx` keeps those hooks and calls the Ollama handlers (`ollamaStart`, `ollamaCompose`, `ollamaSubmit`, `ollamaStep`, `ollamaSpawn`, `ollamaComplete`) from them. `ollama/register.tsx` adds `session.end`, `command.run` (clear/new/branch/ollama), `config.describe` and `http.fetch`.
 
 | File | Owns |
 |---|---|
@@ -69,14 +69,14 @@ The engine allows one hooks module per plugin and one unfiltered hook per event,
 | `address.ts` | `OLLAMA_HOST` parsing, origin checks, launcher detection |
 | `connection.ts` | saved address, `/api/show`, `/api/ps`, JSON calls (API key only to ollama.com) |
 | `catalog.ts`, `discovery.ts` | model names and labels; local + cloud discovery, 4 `/api/show` at a time, cached 5 min (30 s if incomplete) |
-| `prefs.ts` | per-chat mode/model/effort, defaults for new chats, Desktop chat alias |
+| `prefs.ts` | per-chat mode (off/on; old `subagent`/`full` read as on)/model/effort, defaults for new chats, Desktop chat alias |
 | `request.ts` | pure: request classification, body shaping, continuation rebuild |
 | `execution.ts` | per-loop routes, the `http.fetch` redirect, replay guard, failures, tok/s |
 | `window.ts`, `activity.ts`, `command.ts` | context length and `CLAUDE_CODE_MAX_CONTEXT_TOKENS`; worker rows and usage; `/ollama` |
 | `lean.ts` | pure: which tools a subagent keeps (`leanKeep`), applied by `execution.ts` to every subagent request |
 | `ui.tsx`, `menu.tsx` | the Ollama row and settings panel, drawn by the band hook below the band |
 
-How a request is routed: Ollama serves an Anthropic-compatible `POST /v1/messages`, so nothing is translated. `turn.step` (conversation, once per turn) and `agent.spawn` (worker, once per life) take a route from the chat's prefs. `http.fetch` sees the engine's Messages call, finds its loop from the `x-claude-code-agent-id` header, leaves auxiliary calls (classifiers, side queries, summaries) on Claude, and points a routed call at `${base}/v1/messages` with the Ollama model and the effort (`output_config.effort`) or thinking on/off. The engine streams and parses the reply as usual. When the engine sends only new messages (a `thread` continuation), the whole request is rebuilt from the last request (in memory, or the template saved in `$.store`) plus the last reply. Per-agent routing: `agent.spawn` takes the agent's model (the Agent tool's `model` when it is the `ollama` alias, else the resolved `result.model`), records it per agent id (`ExecState.models`, capped at 200) and passes it to `routeFor(agentId, agentModel)`. `register.tsx` routes the agent to Ollama in every mode when that model is `ollama` (the model saved in prefs) or a known Ollama id (that id); other agents follow the mode. The alias row (`ALIAS_ROW` in `catalog.ts`) goes into the store catalog and userConfig only, never into the /model picker script. Forks are found by `e.fork`. A routed failure is denied with a notice and logged once to the transcript; it never goes to Claude.
+How a request is routed: Ollama serves an Anthropic-compatible `POST /v1/messages`, so nothing is translated. `turn.step` (conversation, once per turn) and `agent.spawn` (worker, once per life) take a route from the chat's prefs (the conversation never gets one). `http.fetch` sees the engine's Messages call, finds its loop from the `x-claude-code-agent-id` header, leaves auxiliary calls (classifiers, side queries, summaries) on Claude, and points a routed call at `${base}/v1/messages` with the Ollama model and the effort (`output_config.effort`) or thinking on/off. The engine streams and parses the reply as usual. When the engine sends only new messages (a `thread` continuation), the whole request is rebuilt from the last request (in memory, or the template saved in `$.store`) plus the last reply. Per-agent routing: `agent.spawn` takes the agent's model (the Agent tool's `model` when it is the `ollama` alias, else the resolved `result.model`), records it per agent id (`ExecState.models`, capped at 200) and passes it to `routeFor(agentId, agentModel)`. `register.tsx` routes the agent to Ollama only when mode is On and that model is `ollama` (the model saved in prefs) or a known Ollama id (that id); everything else stays on Claude. With mode Off, `spawnHook` passes `model: 'sonnet'` to the engine in place of an `ollama` or Ollama-id model, and `fetchHook` rewrites a request whose `body.model` is such a model to `claude-sonnet-5-5`; each agent gets one notice (`deps.onFallback`). With mode On but no route, such a request is denied ("Check /ollama status"). The alias row (`ALIAS_ROW` in `catalog.ts`) goes into the userConfig catalog so the engine knows the `ollama` alias; nothing is added to the /model picker any more. Forks are found by `e.fork`. A routed failure is denied with a notice and logged once to the transcript; it never goes to Claude.
 
 Lean subagents: the same `http.fetch` hook trims the `tools` of every subagent request (native or routed). The kept set is fixed at the subagent's first request (`isOpeningRequest`), so its prompt cache holds; a subagent first seen mid-thread, the main loop, forks (from `agent.spawn` `subagentType: 'fork'`), auxiliary requests and lists under 16 tools are left alone. The engine offers no per-agent tool list (`tool.list` is session-wide), which is why this is done per request. `/team lean off` sets store key `lean:off`.
 
@@ -96,6 +96,6 @@ Lean subagents: the same `http.fetch` hook trims the `tools` of every subagent r
 - After a restart, continuing a routed chat rebuilds the request from the saved template and the transcript; if they don't line up, the request is refused with a "history" error.
 - To rebuild continuations the mod keeps the system prompt and tool list of up to 8 recent loops in `$.store` (local to the machine).
 - Once Ollama answered a step, a second conversation request in that step is refused, not resent.
-- The `/model` picker rows need Node 22.18+ and are terminal only.
+- `/ollama cleanup` (removing picker rows an older version added) needs Node 22.18+.
 - A routed loop needs at least 64K of context in Ollama: a subagent's first request was about 46K tokens (47 tools, instructions, brief). Ollama refuses a larger request with HTTP 400.
 - Engine facts found in the live test: a new subagent's first request already carries `thread` (it is sent whole, not rebuilt), and Claude Code puts `role: system` messages inside the conversation (folded into the top system prompt, since some chat templates refuse a later system message). Claude-only fields (`metadata`, `data_flow`, `diagnostics`, `context_management`) are dropped before a request goes to Ollama.

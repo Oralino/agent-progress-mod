@@ -6,15 +6,14 @@ import { displayName, isCloudName } from './catalog'
 import { ACCENT, GOOD, GREY, RED, cut, renderModelMenu, tokens } from './menu'
 import type { El } from './menu'
 import { effortFor, resolveModel } from './prefs'
-import type { Mode, ModelInfo, OllamaActions, OllamaActivity, OllamaView, Role, WorkerRow } from './types'
+import type { Mode, ModelInfo, OllamaActions, OllamaActivity, OllamaView, WorkerRow } from './types'
 
 /** Under this many body columns the mode buttons become a Select and panel labels sit above their values. */
 const NARROW = 52
 /** Workers listed before "+N more". */
 const MAX_WORKERS = 5
 const MODES: { mode: Mode; label: string }[] = [
-  { mode: 'full', label: 'Full' },
-  { mode: 'subagent', label: 'Subagents' },
+  { mode: 'on', label: 'On' },
   { mode: 'off', label: 'Off' },
 ]
 
@@ -32,8 +31,7 @@ function isSwitch(model: ModelInfo | undefined): boolean {
 /** 'high' -> 'High', 'on' -> 'Thinking on'; undefined when the model has no effort control. */
 function effortWord(view: OllamaView, model: ModelInfo | undefined): string | undefined {
   if (!model || model.efforts.length === 0) return undefined
-  const role: Role = view.prefs.mode === 'full' ? 'conversation' : 'subagent'
-  const value = effortFor(view.prefs, role) ?? model.defaultEffort
+  const value = effortFor(view.prefs) ?? model.defaultEffort
   if (!value) return undefined
   if (value === 'on' || value === 'off') return `Thinking ${value}`
   return value.charAt(0).toUpperCase() + value.slice(1)
@@ -61,12 +59,12 @@ function headerRow(el: El, view: OllamaView, activity: OllamaActivity, actions: 
   const running = activity.workers.filter(isActive).length
   const number = `${running > 0 ? `${running}/` : ''}${count}`
   const arrow = activity.isExpanded ? '▴' : '▾'
-  const target = mode === 'subagent' ? 'Subagents →' : 'Ollama'
-  const gap = mode === 'full' || isOff ? (isOff ? ' ' : '  ') : ' '
+  const target = 'Ollama'
+  const gap = isOff ? ' ' : '  '
 
   const useSelect = isNarrow && Select !== undefined
-  // Right side: "Full  Subagents  Off  ⋯" is 23 columns; a Select and the button take about 13.
-  const rightWidth = useSelect ? 13 : 23
+  // Right side: "On  Off  ⋯" is 11 columns; a Select and the button take about 13.
+  const rightWidth = useSelect ? 13 : 11
   const budget = columns - rightWidth - 1
 
   const left = (level: number, modelMax: number) => ({
@@ -258,12 +256,11 @@ function field(el: El, label: string, value: RenderElement, isNarrow: boolean) {
   )
 }
 
-/** The settings panel: model, per-role effort, and the Advanced group (context, address, speed, usage). */
+/** The settings panel: model, effort, and the Advanced group (context, address, speed, usage). */
 function settingsPanel(el: El, view: OllamaView, actions: OllamaActions, columns: number) {
   const { Box, Text, Button, Input } = el
   const isNarrow = columns < NARROW
   const model = currentModel(view)
-  const { mode } = view.prefs
   const valueColumns = columns - 2 - (isNarrow ? 2 : 16)
   const fields: RenderElement[] = []
 
@@ -276,20 +273,16 @@ function settingsPanel(el: El, view: OllamaView, actions: OllamaActions, columns
       ...model.efforts.map(e => ({ value: e, label: e.charAt(0).toUpperCase() + e.slice(1) })),
     ]
     const word = levels ? 'Thinking' : 'Effort'
-    const row = (role: Role, label: string) =>
+    fields.push(
       field(
         el,
-        label,
-        choices(el, `ollama-effort-${role}`, items, effortFor(view.prefs, role) ?? '', isNarrow, value =>
-          actions.setEffort(role, value === '' ? undefined : value),
+        word,
+        choices(el, 'ollama-effort-subagent', items, effortFor(view.prefs) ?? '', isNarrow, value =>
+          actions.setEffort(value === '' ? undefined : value),
         ),
         isNarrow,
-      )
-    if (mode === 'subagent') fields.push(row('subagent', word))
-    else {
-      fields.push(row('conversation', word))
-      fields.push(row('subagent', `Subagent ${word.toLowerCase()}`))
-    }
+      ),
+    )
   }
 
   fields.push(

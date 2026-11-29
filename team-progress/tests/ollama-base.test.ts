@@ -5,7 +5,7 @@ import { isLauncherSession, isOllamaCom, normaliseOrigin, parseOllamaHost, sameA
 import { canonicalName, catalogRows, displayName, isCloudName, labelFor, mergeModels } from '../hooks/ollama/catalog'
 import { getBase, ollamaJson, showModel } from '../hooks/ollama/connection'
 import { discover } from '../hooks/ollama/discovery'
-import { chatId, effortFor, getPrefs, modeRoutes, resolveModel, savePrefs } from '../hooks/ollama/prefs'
+import { chatId, effortFor, getPrefs, resolveModel, savePrefs } from '../hooks/ollama/prefs'
 import type { ModelInfo } from '../hooks/ollama/types'
 
 type FetchHandler = (url: string, init: { method?: string; headers?: Record<string, string>; body?: unknown }) => unknown
@@ -153,21 +153,23 @@ test('prefs are per chat, seed from the defaults, and resolve a model', async ()
   const { $, store } = world({ CLAUDE_CODE_ENTRYPOINT: 'claude-desktop', CLAUDE_CODE_HOST_SESSION_ID: 'h1' })
   expect(await chatId($)).toBe('desktop:h1')
   expect((await getPrefs($)).mode).toBe('off')
-  const saved = await savePrefs($, { mode: 'subagent', subagentEffort: 'low' })
-  expect(saved).toMatchObject({ mode: 'subagent', model: null, subagentEffort: 'low' })
+  const saved = await savePrefs($, { mode: 'on', subagentEffort: 'low' })
+  expect(saved).toMatchObject({ mode: 'on', model: null, subagentEffort: 'low' })
   expect(store.has('ollama:prefs:desktop:h1')).toBe(true)
   store.set('ollama:prefs:desktop:h1', { version: 1, prefs: { mode: 'bogus', model: null } })
-  expect((await getPrefs($)).mode).toBe('subagent')
+  expect((await getPrefs($)).mode).toBe('on')
+  // Older versions stored 'subagent' or 'full'; both read back as On.
+  for (const old of ['subagent', 'full']) {
+    store.set('ollama:prefs:desktop:h1', { version: 1, prefs: { mode: old, model: null, fullEffort: 'high' } })
+    const migrated = await getPrefs($)
+    expect(migrated.mode).toBe('on')
+    expect(migrated).not.toHaveProperty('fullEffort')
+  }
 
   const models = [model('l', false), model('c:cloud', true)]
   expect(resolveModel(saved, models)).toBe('l')
   expect(resolveModel(saved, [model('c:cloud', true)])).toBe('c:cloud')
   expect(resolveModel({ ...saved, model: 'x' }, models)).toBe('x')
   expect(resolveModel(saved, [])).toBeNull()
-  expect(effortFor(saved, 'subagent')).toBe('low')
-  expect(effortFor(saved, 'conversation')).toBeUndefined()
-  expect(modeRoutes('off', 'subagent')).toBe(false)
-  expect(modeRoutes('subagent', 'conversation')).toBe(false)
-  expect(modeRoutes('subagent', 'subagent')).toBe(true)
-  expect(modeRoutes('full', 'conversation')).toBe(true)
+  expect(effortFor(saved)).toBe('low')
 })
