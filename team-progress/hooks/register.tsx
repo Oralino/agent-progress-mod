@@ -358,6 +358,48 @@ function mergeFlow(previous: Flow | null, input: Input): Flow {
   }
 }
 
+// ------------------------------------------------------------- helper calls
+
+export type HelperCall = { type: 'freellmapi' | 'local-llm'; task: string }
+
+/**
+ * Recognises a Bash call of the owner's local-llm.ps1 helper, so the /team panel can list it
+ * like a subagent. `-Backend freellm` is the free cloud gateway; any other backend is a local model.
+ */
+export function helperCall(command: string): HelperCall | null {
+  if (!/local-llm\.ps1/i.test(command)) return null
+  const backend = /-Backend\s+['"]?([\w-]+)/i.exec(command)?.[1]?.toLowerCase()
+  const task = /-Task\s+['"]?([\w-]+)/i.exec(command)?.[1]?.toLowerCase() ?? 'ask'
+  return { type: backend === 'freellm' ? 'freellmapi' : 'local-llm', task }
+}
+
+/** The model the helper named in its banner line (`[local-llm: ... model <name> ...`), or ''. */
+export function helperModel(output: string): string {
+  return /^\[local-llm:[^\n]*?\bmodel\s+([^\s,\]]+)/m.exec(output)?.[1] ?? ''
+}
+
+/** How a helper call ended: denied, an error result or an interrupt is a failure; a background run is not waited for. */
+export function helperOutcome(answer: unknown): { status: 'done' | 'failed'; note?: string; output: string } {
+  const a = (answer ?? {}) as { deny?: unknown; isError?: unknown; text?: unknown; result?: unknown }
+  const r = (a.result ?? {}) as { stdout?: unknown; interrupted?: unknown; backgroundTaskId?: unknown }
+  const output = typeof r.stdout === 'string' ? r.stdout : typeof a.text === 'string' ? a.text : ''
+  if (a.deny !== undefined || a.isError === true || r.interrupted === true) return { status: 'failed', output }
+  if (typeof r.backgroundTaskId === 'string') return { status: 'done', note: 'in background', output }
+  return { status: 'done', output }
+}
+
+const KEPT_HELPERS = 5
+
+/**
+ * What a new task keeps of the run list: running runs, plus the last few finished helper calls,
+ * so the owner can still see that the helpers were used. Called when the lead reports a new task
+ * and when the automatic band starts.
+ */
+export function keepOnNewTask(list: AgentRun[]): AgentRun[] {
+  const helpers = new Set(list.filter(run => run.isHelper && run.status !== 'running').slice(-KEPT_HELPERS))
+  return list.filter(run => run.status === 'running' || helpers.has(run))
+}
+
 // ---------------------------------------------------------------- auto start
 
 const AUTO_AFTER_CALLS = 3
@@ -497,14 +539,35 @@ export const register: Register = (on, options) => {
           const flow = await read($, flowAtom)
           if (flow === null || flow.isFinished) {
             await update($, flowAtom, () => autoFlow(turn.prompt))
-            await update($, agentsAtom, list => list.filter(run => run.status === 'running'))
+            await update($, agentsAtom, keepOnNewTask)
           }
         } catch {
           // The band is a courtesy; never disturb the call.
         }
       }
     }
-    return next(e)
+
+    // A helper script call shows in /team as its own row, running until the call returns.
+    const helper = e.tool === 'Bash' && typeof e.command === 'string' ? helperCall(e.command) : null
+    if (!helper) return next(e)
+    const id = `helper:${e.tool_use_id}`
+    try {
+      await editRun($, id, run => ({ ...run, agentId: undefined, type: helper.type, description: `${helper.type === 'freellmapi' ? 'FreeLLMAPI' : 'Local model'} ${helper.task}`, isHelper: true }))
+      await rememberColors($, [helper.type])
+      const at = await $.clock.now()
+      await update($, nowAtom, () => at)
+    } catch {
+      // The row is a courtesy; never disturb the call.
+    }
+    const answer = await next(e)
+    try {
+      const end = helperOutcome(answer)
+      const at = await $.clock.now()
+      await editRun($, id, run => ({ ...run, status: end.status, endedAt: at, model: helperModel(end.output) || run.model, stepNote: end.note }))
+    } catch {
+      // Same: the call's answer goes back untouched.
+    }
+    return answer
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'team' }, async ($, e) => {
@@ -524,7 +587,7 @@ export const register: Register = (on, options) => {
 
     await update($, flowAtom, () => next)
     if (isFresh) {
-      await update($, agentsAtom, list => list.filter(run => run.status === 'running'))
+      await update($, agentsAtom, keepOnNewTask)
     }
 
     const planned = readTasks(input.tasks) ?? []
@@ -733,7 +796,7 @@ export const register: Register = (on, options) => {
     const finished = runs.filter(run => run.status !== 'running').reverse()
     const planned = plannedOf(flow, runs)
     // Ollama runs cost nothing here, so they stay out of the estimated total.
-    const team = runs.reduce((sum, run) => ({ tokens: sum.tokens + run.tokens, costUsd: sum.costUsd + (run.ollamaModel ? 0 : run.costUsd) }), {
+    const team = runs.reduce((sum, run) => ({ tokens: sum.tokens + run.tokens, costUsd: sum.costUsd + (run.ollamaModel || run.isHelper ? 0 : run.costUsd) }), {
       tokens: 0,
       costUsd: 0,
     })
@@ -767,6 +830,8 @@ export const register: Register = (on, options) => {
                 <Text color={ACCENT}>Ollama</Text>
                 <Text dimColor>{` ${run.ollamaModel}`}</Text>
               </Text>
+            ) : run.isHelper ? (
+              <Text dimColor>{run.model ? ` · ${run.model}` : ''}</Text>
             ) : (
               <Text dimColor>{` · ${showModel(run.model)}`}</Text>
             )}
@@ -776,7 +841,7 @@ export const register: Register = (on, options) => {
             {lit ? <Text color={barColor}>{track.filled}</Text> : null}
             <Text dimColor>{lit ? track.empty : `${track.filled}${track.empty}`}</Text>
             <Text dimColor>
-              {` ${steps}${showTokens(run.tokens)} tok${run.ollamaModel ? '' : ` · ≈${showCost(run.costUsd)}`} · ${showClock(elapsed)}`}
+              {` ${steps}${run.isHelper ? `${run.stepNote ? `${run.stepNote} · ` : ''}0 tok · free` : `${showTokens(run.tokens)} tok${run.ollamaModel ? '' : ` · ≈${showCost(run.costUsd)}`}`} · ${showClock(elapsed)}`}
             </Text>
           </Text>
         </Box>

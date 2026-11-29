@@ -93,6 +93,8 @@ export type AgentRun = {
   stepNote?: string
   /** The Ollama model that served this run's requests; set when routing sent them there. */
   ollamaModel?: string
+  /** A helper script call run through Bash (no Anthropic tokens); see helperCall in hooks/register.tsx. */
+  isHelper?: boolean
 }
 
 /** The main session's own usage since the session started. */

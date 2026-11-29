@@ -1,7 +1,7 @@
 import { expect, test } from 'claude-code/testing'
 import type { TestBody } from 'claude-code/testing'
 
-import { assignColor, colorOf } from '../hooks/register'
+import { assignColor, colorOf, helperCall, helperModel, helperOutcome, keepOnNewTask } from '../hooks/register'
 
 const BAND = {
   plugin: 'team-progress',
@@ -222,4 +222,68 @@ test('the panel lists planned tasks and says when no subagents ran', async ($, o
   expect((await ui.find({ type: 'Text', text: /Planned/ }))?.text).toBe('Planned · 1')
   expect(await ui.find({ type: 'Text', text: /Wire UI/ })).toBe(undefined)
   await ui.unmount()
+})
+
+const FREE = 'powershell -NoProfile -File ~/.claude/tools/local-llm.ps1 -Task review -File d.diff -Backend freellm'
+
+test('a helper script call is recognised by its backend and task', () => {
+  expect(helperCall(FREE)).toEqual({ type: 'freellmapi', task: 'review' })
+  expect(helperCall('powershell -File local-llm.ps1 -Task summarize -File a.log')).toEqual({ type: 'local-llm', task: 'summarize' })
+  expect(helperCall('powershell -File local-llm.ps1 -Task ask -Backend "lmstudio"')?.type).toBe('local-llm')
+  expect(helperCall('npm test')).toBe(null)
+})
+
+test('the helper model comes from its banner line, and the outcome from the call result', () => {
+  const out = '[local-llm: freellm free cloud tier, model qwen3-coder chosen by the router, 2.1 s]\nanswer'
+  expect(helperModel(out)).toBe('qwen3-coder')
+  expect(helperModel('no banner')).toBe('')
+  expect(helperOutcome({ result: { stdout: out, stderr: '', interrupted: false } }).status).toBe('done')
+  expect(helperOutcome({ result: { stdout: '', stderr: 'exit 2', interrupted: false }, isError: true }).status).toBe('failed')
+  expect(helperOutcome({ result: { stdout: '', stderr: '', interrupted: true } }).status).toBe('failed')
+  expect(helperOutcome({ deny: 'no' }).status).toBe('failed')
+  expect(helperOutcome({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' } }).note).toBe('in background')
+})
+
+test('a free helper call shows in /team as a finished, free row', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: { stdout: '[local-llm: freellm free cloud tier, model gemma-4 chosen by the router]\nok', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: FREE } as never)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+  expect((await ui.find({ type: 'Text', text: /FreeLLMAPI review/ }))?.text).toContain('FreeLLMAPI review')
+  expect((await ui.find({ type: 'Text', text: /gemma-4/ }))?.text).toContain('freellmapi')
+  expect((await ui.find({ type: 'Text', text: /0 tok · free/ }))?.text).toContain('free')
+  await ui.unmount()
+})
+
+test('a failed helper call shows as failed', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: { stdout: '', stderr: 'unreachable', interrupted: false }, isError: true }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'Bash', command: FREE } as never)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+  expect((await ui.find({ type: 'Text', text: /✗/ }))?.text).toContain('✗')
+  await ui.unmount()
+})
+
+test('a finished helper row stays when the lead starts a new task', async ($, on) => {
+  engine(on)
+  on('tool.call', () => ({ result: { stdout: '[local-llm: freellm, model gemma-4]\nok', stderr: '', interrupted: false } }))
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await $.tool.call({ tool: 'mcp__team-progress__progress', title: 'First task', phase: 'build' } as never)
+  await $.tool.call({ tool: 'Bash', command: FREE } as never)
+  await $.tool.call({ tool: 'mcp__team-progress__progress', title: 'Second task', phase: 'build' } as never)
+
+  const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
+  expect((await ui.find({ type: 'Text', text: /FreeLLMAPI review/ }))?.text).toContain('FreeLLMAPI review')
+  await ui.unmount()
+})
+
+test('a new task keeps running runs and only the last five finished helper rows', () => {
+  const run = (id: string, status: 'running' | 'done', isHelper = false) =>
+    ({ id, type: 'x', description: id, model: '', status, startedAt: 0, contextTokens: 0, tokens: 0, costUsd: 0, requests: 0, isHelper }) as never
+  const list = [run('a', 'done'), run('b', 'running'), ...[1, 2, 3, 4, 5, 6].map(n => run(`h${n}`, 'done', true))]
+  expect(keepOnNewTask(list).map((r: { id: string }) => r.id)).toEqual(['b', 'h2', 'h3', 'h4', 'h5', 'h6'])
 })
