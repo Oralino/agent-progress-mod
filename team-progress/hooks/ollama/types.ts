@@ -101,8 +101,8 @@ export type WindowOwner = {
  * Keeping them injected lets execution.ts be tested without the rest of the feature.
  */
 export type ExecutionDeps = {
-  /** The route for a loop at step start; agentId undefined = conversation. */
-  routeFor: (agentId: string | undefined) => Promise<Route>
+  /** The route for a loop at step start; agentId undefined = conversation. `agentModel` is the model the worker was spawned with (`ollama`, an Ollama id or a Claude model) when known. */
+  routeFor: (agentId: string | undefined, agentModel?: string) => Promise<Route>
   /** True when `model` is an Ollama id we know (catalog, discovery or the current prefs). */
   isOllamaModel: (model: string) => Promise<boolean>
   onAccepted: (route: Route, agentId: string | undefined) => Promise<void>

@@ -356,6 +356,80 @@ test("a new subagent's first request marked as a thread is sent whole, not rebui
   expect(sent.messages?.length).toBe(1)
 })
 
+const SPAWN_ORIGIN = { origin: { plugin: 'engine', tier: 'core' } }
+
+/** A routeFor like register.tsx's: `ollama` or an Ollama id routes in any mode, the others follow `mode`. */
+function byModel(mode: 'off' | 'subagent' | 'full'): ExecutionDeps['routeFor'] {
+  return async (agentId, agentModel) => ({
+    chatId: 'c1',
+    role: agentId ? 'subagent' : 'conversation',
+    model: agentModel === 'ollama' ? 'llama3.1:8b' : agentModel === 'qwen3:8b' ? 'qwen3:8b' : mode !== 'off' ? 'llama3.1:8b' : '',
+    base: 'http://127.0.0.1:11434',
+  })
+}
+
+test('an agent with model ollama goes to Ollama in Off mode and is never sent to Claude; a Claude one stays', async () => {
+  const { $ } = services()
+  const { d, accepted } = deps({}, { routeFor: byModel('off') })
+  const ex = makeExecution(d)
+  const spawn = (id: string, agentModel: string, resolved: string) =>
+    ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'engineer', model: agentModel } as never, Object.assign(async () => ({ agentId: id, model: resolved }), SPAWN_ORIGIN) as never)
+  await spawn('w1', 'ollama', 'claude-sonnet-5-5')
+  await spawn('w2', 'claude-haiku-5-5', 'claude-haiku-5-5')
+  const calls: Call[] = []
+  // The engine sends body.model "ollama" for such an agent; the step model is the same.
+  const stepOf = async (agentId: string, model: string) => {
+    const body = conversation({ model, tools: manyTools() })
+    const stepEvent = { turnId: 't1', index: 0, model, messageCount: 1, agentId }
+    const gen = ex.step($ as never, stepEvent as never, stepNext() as never) as AsyncGenerator<unknown, unknown>
+    await gen.next()
+    const headers = { 'content-type': 'application/json', 'x-claude-code-agent-id': agentId }
+    await ex.fetch($ as never, { url: ENGINE_URL, init: { method: 'POST', headers, body: JSON.stringify(body) } } as never, fetchNext(calls) as never)
+    while (!(await gen.next()).done) {
+      // drain
+    }
+  }
+  await stepOf('w1', 'ollama')
+  await stepOf('w2', 'claude-haiku-5-5')
+  expect(calls[0]?.url).toBe('http://127.0.0.1:11434/v1/messages')
+  expect((JSON.parse(calls[0]!.init!.body as string) as Body).model).toBe('llama3.1:8b')
+  expect(calls[1]?.url).toBe(ENGINE_URL)
+  const claude = JSON.parse(calls[1]!.init!.body as string) as Body
+  expect(claude.model).toBe('claude-haiku-5-5')
+  expect(claude.tools?.some(t => t.name === 'Artifact')).toBe(false) // lean still applies
+  expect(accepted).toEqual(['llama3.1:8b'])
+})
+
+test('a specific Ollama id routes to that id; Subagents mode routes the rest as before', async () => {
+  const { $ } = services()
+  const routed: string[] = []
+  const { d } = deps({}, {
+    routeFor: async (id, m) => {
+      const r = await byModel('subagent')(id, m)
+      routed.push(r.model)
+      return r
+    },
+  })
+  const ex = makeExecution(d)
+  const spawn = (id: string, model: string) => ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'x', model } as never, Object.assign(async () => ({ agentId: id, model }), SPAWN_ORIGIN) as never)
+  await spawn('a', 'qwen3:8b')
+  await spawn('b', 'claude-haiku-5-5')
+  await spawn('c', 'ollama')
+  expect(routed).toEqual(['qwen3:8b', 'llama3.1:8b', 'llama3.1:8b'])
+})
+
+test('a fork found by e.fork is left alone by Lean, and its spawn model reaches routeFor', async () => {
+  const { $ } = services()
+  const seen: (string | undefined)[] = []
+  const { d } = deps({ model: '' }, { routeFor: async (_id, m) => (seen.push(m), { chatId: 'c1', role: 'subagent', model: '', base: 'b' }) })
+  const ex = makeExecution(d)
+  await ex.spawn($ as never, { prompt: 'p', description: 'd', subagentType: 'general-purpose', fork: true, model: 'ollama' } as never, Object.assign(async () => ({ agentId: 'f1', model: 'claude-opus-5-5' }), SPAWN_ORIGIN) as never)
+  const calls: Call[] = []
+  await inStep($, ex, conversation({ tools: manyTools() }), calls, { agentId: 'f1' })
+  expect((JSON.parse(calls[0]!.init!.body as string) as Body).tools?.length).toBe(manyTools().length)
+  expect(seen).toEqual(['ollama'])
+})
+
 test('several system blocks reach Ollama as one system prompt', () => {
   const body = conversation({ system: [BILLING, { type: 'text', text: 'One.' }, { type: 'text', text: 'Two.' }] })
   const out = shapeForOllama(body, { model: 'qwen', info: { name: 'qwen', label: '', isCloud: false, efforts: [] }, isOllamaComBase: false })

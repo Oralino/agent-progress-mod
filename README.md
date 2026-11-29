@@ -60,6 +60,11 @@ Run your subagents, or the whole conversation, on an Ollama model, local or Olla
 /ollama cleanup        Remove the mod's rows from Claude's /model picker
 ```
 
+The modes are bulk switches. To make a single agent an Ollama agent in any mode (even Off), put
+`model: ollama` in its definition (or pass `model: ollama` to the Agent tool): `ollama` means the model
+saved in `/ollama`. A specific Ollama model id, e.g. `model: llama3.1:8b`, runs that model. Every other
+agent follows the mode: Claude when Off, Ollama when Subagents or Full. Routing applies per session.
+
 Needs Ollama running (default `http://127.0.0.1:11434`, or `OLLAMA_HOST`, or the address in
 settings) and a model with tool support and at least 64K of context in Ollama: Claude Code's
 instructions and tools alone take about 46K tokens. A model's `num_ctx` in its Modelfile wins over

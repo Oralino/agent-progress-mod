@@ -21,6 +21,7 @@ Show, inside Claude Code, what the main session (the lead) and its subagents are
   - `/ollama` opens the settings; subcommands `model [MODEL]`, `full`, `subagent`, `off`, `status`, `cleanup`.
   - A failed routed request is denied with a visible notice; it never falls back to Claude silently.
   - With Node.js 22.18+ on PATH (terminal only): Ollama models also appear in Claude's `/model` picker, and on Desktop the Ollama app's default context length is read. Without Node both are skipped quietly.
+  - Per-agent choice (0.8.0): an agent whose `model` is `ollama` (the model saved in `/ollama`) or an Ollama model id runs on Ollama in every mode, Off included; other agents follow the mode. The modes are bulk switches.
   - Inactive when Claude Code was started by Ollama's own launcher.
 
 ## Owner decisions

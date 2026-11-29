@@ -2,6 +2,10 @@
 
 Owns: finished work and releases, newest first. Open work: [TASKS.md](TASKS.md).
 
+## 2026-11-29
+
+- **0.8.0**: Ollama as an agent's own model: `model: ollama` (the model saved in `/ollama`) or an Ollama model id in an agent's definition runs that agent on Ollama in any mode, Off included; other agents follow the mode. The `/team` row shows `Ollama <model>` from the spawn; forks are found by the engine's `fork` flag.
+
 ## 2026-11-28
 
 - **0.7.0**: lean subagents, on by default. A measured subagent request carried 47 tools (25,582 of about 42,500 tokens; `Artifact` alone 8,588). Subagent requests now leave out app, UI and connector tools their brief does not name; main conversation, forks and short chosen lists untouched. `/team lean on|off`. A stopped Ollama is now reported as "Ollama not reachable at <address>. Start Ollama, or turn routing off with /ollama off." (live-tested: the request is refused, nothing goes to Claude).

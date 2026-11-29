@@ -39,6 +39,17 @@ export function mergeModels(prev: ModelInfo[], next: ModelInfo[], isComplete: bo
   return [...byName.values()].sort(order)
 }
 
+/** The alias an agent definition can use as its `model` to run on the model saved in /ollama, in any mode. */
+export const OLLAMA_ALIAS = 'ollama'
+
+/** True when `model` is the `ollama` alias (case-insensitive). Used by register.tsx's routeFor. */
+export function isOllamaAlias(model: string | undefined): boolean {
+  return model?.trim().toLowerCase() === OLLAMA_ALIAS
+}
+
+/** The internal catalog row that lets the engine know the alias; never put in the /model picker. */
+export const ALIAS_ROW = { model: OLLAMA_ALIAS, label: 'Ollama (saved model)', description: 'The model chosen in /ollama' } as const
+
 /** Rows for the /model picker and the hidden userConfig catalog. */
 export function catalogRows(models: ModelInfo[]): { model: string; label: string; description: 'Ollama Cloud' | 'Local Ollama' }[] {
   return models.map(m => ({

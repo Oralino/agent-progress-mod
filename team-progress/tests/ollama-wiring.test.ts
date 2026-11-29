@@ -5,13 +5,14 @@ import type { EngineInterface } from 'claude-code'
 import { addTokens, dropFinished, finishWorker, markError, markRunning, upsertWorker, MAX_WORKERS } from '../hooks/ollama/activity'
 import { runOllamaCommand, statusLine } from '../hooks/ollama/command'
 import type { Controls } from '../hooks/ollama/command'
-import { followModelSwitch, makeDeps } from '../hooks/ollama/register'
+import { followModelSwitch, makeDeps, ollamaSpawn } from '../hooks/ollama/register'
 import { getPrefs, savePrefs } from '../hooks/ollama/prefs'
 import { INITIAL_WINDOW } from '../hooks/ollama/state'
 import { STORE } from '../hooks/ollama/types'
 import type { ModelInfo, Prefs, WorkerRow } from '../hooks/ollama/types'
 import { applyWindow, buildContextOptions, overrideAfterChoice, restoreWindow } from '../hooks/ollama/window'
 
+const agentsAtom = atom({ plugin: 'team-progress', key: 'agents' } as const, [], { shape: 'agents-2' })
 const windowAtom = atom({ plugin: 'team-progress', key: 'ollamaWindow' } as const, INITIAL_WINDOW, { shape: 'ollama-window-1' })
 
 const model = (name: string, extra: Partial<ModelInfo> = {}): ModelInfo => ({ name, label: '', isCloud: false, efforts: [], ...extra })
@@ -212,6 +213,39 @@ test('routeFor follows the mode and never contacts Ollama while Off', async ($) 
   await savePrefs(w.$, { mode: 'full' })
   expect(await deps.routeFor(undefined)).toMatchObject({ role: 'conversation', model: 'llama3.1:8b', effort: 'high' })
   expect((await deps.routeFor('w1')).model).toBe('llama3.1:8b')
+})
+
+test('an agent whose model is ollama or an Ollama id runs on Ollama in every mode; the rest follow the mode', async ($) => {
+  const w = world($)
+  const deps = makeDeps(w.$)
+  w.store.set(STORE.catalog, [{ model: 'qwen3:8b', label: 'x', description: 'Local Ollama' }])
+  await savePrefs(w.$, { mode: 'off', model: 'llama3.1:8b' })
+  expect((await deps.routeFor('w1', 'ollama')).model).toBe('llama3.1:8b')
+  expect((await deps.routeFor('w1', 'Ollama')).model).toBe('llama3.1:8b')
+  expect((await deps.routeFor('w2', 'qwen3:8b')).model).toBe('qwen3:8b')
+  expect((await deps.routeFor('w3', 'claude-haiku-5-5')).model).toBe('')
+  expect((await deps.routeFor('w4', undefined)).model).toBe('')
+  expect((await deps.routeFor(undefined, 'ollama')).model).toBe('')
+  expect(w.http).toEqual([])
+  await savePrefs(w.$, { mode: 'subagent' })
+  expect((await deps.routeFor('w3', 'claude-haiku-5-5')).model).toBe('llama3.1:8b')
+  expect((await deps.routeFor('w2', 'qwen3:8b')).model).toBe('qwen3:8b')
+  expect((await deps.routeFor('w1', 'ollama')).model).toBe('llama3.1:8b')
+  await savePrefs(w.$, { mode: 'full' })
+  expect((await deps.routeFor('w3', 'claude-haiku-5-5')).model).toBe('llama3.1:8b')
+  expect((await deps.routeFor(undefined)).model).toBe('llama3.1:8b')
+})
+
+test('an ollama agent shows Ollama <model> in /team at spawn; a Claude agent does not', async ($) => {
+  const w = world($)
+  await savePrefs(w.$, { mode: 'off', model: 'llama3.1:8b' })
+  const spawn = (id: string, model: string) =>
+    ollamaSpawn(w.$, { prompt: 'p', description: 'd', subagentType: 'x', model } as never, Object.assign(async () => ({ agentId: id, model }), { origin: { plugin: 'engine', tier: 'core' } }) as never)
+  await spawn('a1', 'ollama')
+  await spawn('a2', 'claude-haiku-5-5')
+  const runs = (await read(w.$, agentsAtom)) as { agentId?: string; ollamaModel?: string }[]
+  expect(runs.find(r => r.agentId === 'a1')?.ollamaModel).toBe('llama3.1:8b')
+  expect(runs.find(r => r.agentId === 'a2')).toBeUndefined()
 })
 
 test('isOllamaModel knows the chat model and the saved catalog', async ($) => {

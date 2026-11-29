@@ -225,6 +225,7 @@ function showClock(ms: number): string {
 function showModel(raw: string): string {
   const id = raw.replace(/\[.*$/, '').trim()
   if (id === '') return '—'
+  if (id.toLowerCase() === 'ollama') return 'Ollama'
   const match = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:-(\d{1,2}))?(?:-|$)/.exec(id)
   if (match) {
     const name = (match[1] ?? '').replace(/^./, c => c.toUpperCase())

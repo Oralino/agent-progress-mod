@@ -54,6 +54,8 @@ export type ExecState = {
   hasUsedOllama?: boolean
   /** Per subagent: the tools it drops (lean.ts), fixed at its first request; null = left as it is. */
   lean: Map<string, Set<string> | null>
+  /** Per subagent: the model it was spawned with (capped), so a step first seen elsewhere is still routed by it. */
+  models: Map<string, string>
   /** Forks share their parent's prompt cache, so their tools are never trimmed. */
   forks: Set<string>
   /** The person turned lean subagent requests off (`/team lean off`). */
@@ -62,7 +64,7 @@ export type ExecState = {
 
 /** A fresh, empty state. */
 export function newExecState(): ExecState {
-  return { loops: new Map(), lastWhole: new Map(), templates: new Map(), shown: new Map(), lean: new Map(), forks: new Set() }
+  return { loops: new Map(), lastWhole: new Map(), templates: new Map(), shown: new Map(), lean: new Map(), models: new Map(), forks: new Set() }
 }
 
 /** Runs an injected callback without letting its failure reach the engine. */
@@ -80,7 +82,7 @@ async function beginStep(deps: ExecutionDeps, st: ExecState, e: { turnId: string
   let state = st.loops.get(loop)
   const isNewTurn = !state || state.turnId !== e.turnId
   if (!state || (e.agentId === undefined && isNewTurn)) {
-    state = { route: await deps.routeFor(e.agentId), turnId: e.turnId, stepModel: e.model, outcome: 'none', hasLoggedFailure: false }
+    state = { route: await deps.routeFor(e.agentId, e.agentId === undefined ? undefined : st.models.get(e.agentId)), turnId: e.turnId, stepModel: e.model, outcome: 'none', hasLoggedFailure: false }
     st.loops.set(loop, state)
   }
   if (isNewTurn) {
@@ -350,13 +352,22 @@ async function* stepHook(deps: ExecutionDeps, st: ExecState, e: HookArgs<'turn.s
   return result
 }
 
-/** agent.spawn: a new worker takes its route now; a resumed one still running keeps its own. */
+/** agent.spawn: a new worker takes its route now, by its model (an `ollama` agent goes to Ollama in any mode); a resumed one still running keeps its own. */
 async function spawnHook(deps: ExecutionDeps, st: ExecState, e: HookArgs<'agent.spawn'>[1], next: HookArgs<'agent.spawn'>[2]) {
   const result = await next(e)
   try {
-    if (result.agentId && e.subagentType === 'fork') st.forks.add(result.agentId)
+    if (result.agentId && (e.fork === true || e.subagentType === 'fork')) st.forks.add(result.agentId)
+    // The Agent tool's own `ollama` alias wins over what the engine resolved it to (it may not know the alias).
+    const agentModel = e.model?.trim().toLowerCase() === 'ollama' ? e.model : result.model || e.model
+    if (result.agentId && agentModel) {
+      if (st.models.size >= MAX_LEAN_LOOPS) {
+        const oldest = st.models.keys().next().value
+        if (oldest !== undefined) st.models.delete(oldest)
+      }
+      st.models.set(result.agentId, agentModel)
+    }
     if (result.agentId && !st.loops.has(result.agentId)) {
-      const route = await deps.routeFor(result.agentId)
+      const route = await deps.routeFor(result.agentId, agentModel)
       if (!st.loops.has(result.agentId)) {
         st.loops.set(result.agentId, { route, turnId: '', stepModel: result.model ?? '', outcome: 'none', hasLoggedFailure: false })
       }

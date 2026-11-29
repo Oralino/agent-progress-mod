@@ -11,7 +11,7 @@ import type { EngineInterface, Hook, Register } from 'claude-code'
 
 import { isLauncherSession, normaliseOrigin } from './address'
 import { addTokens, addUsage, changeWorkers, dropFinished, finishWorker, markError, markRunning, upsertWorker } from './activity'
-import { canonicalName, catalogRows, displayName } from './catalog'
+import { ALIAS_ROW, canonicalName, catalogRows, displayName, isOllamaAlias } from './catalog'
 import { runOllamaCommand } from './command'
 import type { Controls } from './command'
 import { getBase, runningContext, setBase, showModel } from './connection'
@@ -197,8 +197,9 @@ async function syncContext($: EngineInterface): Promise<void> {
 
 /** Writes the discovered models to the store, the hidden userConfig and (terminal only) the /model picker. */
 async function publishCatalog($: EngineInterface, models: ModelInfo[], isComplete: boolean): Promise<void> {
-  const rows = catalogRows(models)
-  if (rows.length === 0 && !isComplete) return
+  const picked = catalogRows(models)
+  if (picked.length === 0 && !isComplete) return
+  const rows = [ALIAS_ROW, ...picked]
   await $.store.set(STORE.catalog, rows).catch(() => undefined)
   const desktop = await isDesktop($)
   const json = JSON.stringify(rows)
@@ -335,14 +336,17 @@ async function markRun($: EngineInterface, agentId: string, name: string): Promi
 /** The routing callbacks execution.ts calls, bound to this call's `$`. */
 export function makeDeps($: EngineInterface): ExecutionDeps {
   return {
-    async routeFor(agentId) {
+    async routeFor(agentId, agentModel) {
       const role: Role = agentId === undefined ? 'conversation' : 'subagent'
       const [prefs, base, id] = await Promise.all([getPrefs($), getBase($), chatId($)])
       const none: Route = { chatId: id, role, model: '', base }
-      if (!modeRoutes(prefs.mode, role)) return none
+      // An agent whose model is `ollama` or an Ollama id runs on Ollama in every mode; the rest follow the mode.
+      const alias = role === 'subagent' && isOllamaAlias(agentModel)
+      const own = role === 'subagent' && !alias && !!agentModel && (await isKnownOllamaModel($, agentModel))
+      if (!alias && !own && !modeRoutes(prefs.mode, role)) return none
       let models = (await read($, viewAtom)).models
       if (!prefs.model && models.length === 0) models = (await discover($, base)).models
-      const model = resolveModel(prefs, models)
+      const model = own ? agentModel : resolveModel(prefs, models)
       if (!model) {
         await update($, viewAtom, v => ({ ...v, notice: 'No Ollama model found. Pick one with /ollama model.' }))
         return none
@@ -501,7 +505,10 @@ export async function ollamaSpawn($: EngineInterface, e: SpawnArgs[1], next: Spa
     if (agentId && result.deny === undefined) {
       // Reuse the route spawnHook just took, so discovery is not asked twice.
       const route = exec.loops.get(agentId)?.route ?? (await deps.routeFor(agentId))
-      if (route.model) await changeWorkers($, rows => upsertWorker(rows, { agentId, model: route.model, task: e.description }))
+      if (route.model) {
+        await changeWorkers($, rows => upsertWorker(rows, { agentId, model: route.model, task: e.description }))
+        await markRun($, agentId, displayName(route.model))
+      }
     }
   } catch {
     // The row appears at the first accepted request instead.
