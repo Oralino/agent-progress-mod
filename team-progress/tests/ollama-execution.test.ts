@@ -446,3 +446,15 @@ test('a subagent keeps the same tools on later requests, and one first seen mid-
   expect(sent[0]).toBe(sent[1])
   expect(sent[2]).toBe(manyTools().length)
 })
+
+test('a stopped Ollama is reported in plain words, and the request is not sent to Claude', async () => {
+  const { $ } = services()
+  const { d, failures } = deps({}, { show: async () => ({ error: 'ECONNREFUSED: Unable to connect', isUnreachable: true as const }) })
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  const res = await inStep($, ex, conversation(), calls, { agentId: 'w1' })
+  expect(calls.length).toBe(0)
+  expect(res.deny).toContain('Ollama not reachable at http://127.0.0.1:11434')
+  expect(res.deny).toContain('/ollama off')
+  expect(failures.length).toBe(1)
+})

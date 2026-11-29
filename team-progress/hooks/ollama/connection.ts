@@ -70,9 +70,10 @@ function effortsOf(thinking: unknown): { efforts: string[]; defaultEffort?: stri
 }
 
 /** Reads one model's abilities from /api/show; an {error} means it is not usable for chat. Used by discovery.ts. */
-export async function showModel($: EngineInterface, base: string, name: string): Promise<ModelInfo | { error: string }> {
+export async function showModel($: EngineInterface, base: string, name: string): Promise<ModelInfo | { error: string; isUnreachable?: true }> {
   const res = await ollamaJson($, base, '/api/show', { model: name })
-  if (!res.ok) return { error: res.error }
+  // No status means no answer at all: Ollama is not running or the address is wrong.
+  if (!res.ok) return res.status === undefined ? { error: res.error, isUnreachable: true } : { error: res.error }
   const data = res.data
   if (!isRecord(data)) return { error: 'unexpected reply from /api/show' }
   const caps = Array.isArray(data.capabilities) ? data.capabilities : []

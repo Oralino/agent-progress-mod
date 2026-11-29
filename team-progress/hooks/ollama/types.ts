@@ -109,7 +109,7 @@ export type ExecutionDeps = {
   onFailed: (route: Route, agentId: string | undefined, message: string) => Promise<void>
   onUsage: (route: Route, agentId: string | undefined, usage: { inputTokens: number; outputTokens: number; tokensPerSecond?: number }) => Promise<void>
   /** The model's details from Ollama (`/api/show`); an error when it is missing or has no tool support. */
-  show: (base: string, name: string) => Promise<ModelInfo | { error: string }>
+  show: (base: string, name: string) => Promise<ModelInfo | { error: string; isUnreachable?: true }>
 }
 
 export const STORE = {

@@ -93,7 +93,7 @@ async function beginStep(deps: ExecutionDeps, st: ExecState, e: { turnId: string
 }
 
 /** Model details from Ollama, cached a minute so each request does not ask again. */
-async function showCached(deps: ExecutionDeps, st: ExecState, base: string, name: string, now: number): Promise<ModelInfo | { error: string }> {
+async function showCached(deps: ExecutionDeps, st: ExecState, base: string, name: string, now: number): Promise<ModelInfo | { error: string; isUnreachable?: true }> {
   const key = `${base}|${name}`
   const hit = st.shown.get(key)
   if (hit && now - hit.at < SHOW_TTL_MS) return hit.info
@@ -218,7 +218,10 @@ async function sendToOllama(
   }
 
   const info = await showCached(deps, st, route.base, route.model, await $.clock.now())
-  if ('error' in info) return fail(deps, $, state, agentId, `Ollama ${route.model}: ${info.error}`)
+  if ('error' in info) {
+    const unreachable = 'isUnreachable' in info && info.isUnreachable === true
+    return fail(deps, $, state, agentId, unreachable ? `${failureText(undefined, route.base, route.model)}. Start Ollama, or turn routing off with /ollama off.` : `Ollama ${route.model}: ${info.error}`)
+  }
 
   const isCom = isOllamaCom(route.base)
   const lean = keep ? applyLean(whole, keep).body : whole
