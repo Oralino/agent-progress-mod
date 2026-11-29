@@ -133,6 +133,18 @@ async function readHistory($: EngineInterface, loop: string, last?: number): Pro
   return Array.isArray(rows) ? (rows as unknown as Message[]) : []
 }
 
+/**
+ * True when a thread request is the loop's first: we sent nothing for it yet and its transcript holds
+ * no reply. Then the body is already whole (a new subagent's first request is marked as a thread too).
+ */
+function isFirstRequest(body: Body, last: Body | undefined, history: Message[]): boolean {
+  if (last) return false
+  const first = body.messages?.[0]
+  if (!first || first.role !== 'user') return false
+  if (Array.isArray(first.content) && first.content.some(b => (b as { type?: unknown }).type === 'tool_result')) return false
+  return !history.some(m => m.role === 'assistant')
+}
+
 /** Records a failed routed request once per step and answers the engine with a deny. */
 async function fail(deps: ExecutionDeps, $: EngineInterface, state: LoopState, agentId: string | undefined, message: string): Promise<Deny> {
   state.outcome = 'failed'
@@ -163,10 +175,18 @@ async function sendToOllama(
     const prior = st.lastWhole.get(loop)
     const last = prior && prior.chatId === route.chatId ? prior.body : undefined
     const history = await readHistory($, loop, last ? 16 : undefined)
-    const template = last ? undefined : await loadTemplate(st, $, route.chatId, loop)
-    const rebuilt = rebuildContinuation(body, { last, template, history })
-    if ('error' in rebuilt) return fail(deps, $, state, agentId, `Ollama ${route.model}: cannot rebuild the conversation (${rebuilt.error})`)
-    whole = rebuilt.body
+    if (isFirstRequest(body, last, history)) {
+      // A loop's first request already carries its whole conversation; nothing to rebuild.
+      whole = body
+    } else {
+      const template = last ? undefined : await loadTemplate(st, $, route.chatId, loop)
+      const rebuilt = rebuildContinuation(body, { last, template, history })
+      if ('error' in rebuilt) {
+        const seen = `thread ${JSON.stringify(body.thread).slice(0, 80)}, ${body.messages?.length ?? 0} new, ${history.length} in history`
+        return fail(deps, $, state, agentId, `Ollama ${route.model}: cannot rebuild the conversation (${rebuilt.error}; ${seen})`)
+      }
+      whole = rebuilt.body
+    }
   }
 
   const info = await showCached(deps, st, route.base, route.model, await $.clock.now())

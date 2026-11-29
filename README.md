@@ -51,7 +51,10 @@ Run your subagents, or the whole conversation, on an Ollama model, local or Olla
 ```
 
 Needs Ollama running (default `http://127.0.0.1:11434`, or `OLLAMA_HOST`, or the address in
-settings) and a model with tool support. Cloud models need `ollama signin`; when the address is
+settings) and a model with tool support and at least 64K of context in Ollama: Claude Code's
+instructions and tools alone take about 46K tokens. A model's `num_ctx` in its Modelfile wins over
+Ollama's default, so make a copy with `PARAMETER num_ctx 65536` if it is set lower, and pick the
+same value under Advanced. Small models (around 8B) route fine but struggle to use the tools. Cloud models need `ollama signin`; when the address is
 `https://ollama.com` the mod sends `OLLAMA_API_KEY` there and nowhere else. New chats start with your
 last setup; a resumed chat keeps its own. If Ollama can't answer a routed request, the request stops
 with a notice above the prompt. It never falls back to Claude without telling you.

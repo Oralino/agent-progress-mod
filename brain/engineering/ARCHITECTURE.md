@@ -93,3 +93,5 @@ How a request is routed: Ollama serves an Anthropic-compatible `POST /v1/message
 - To rebuild continuations the mod keeps the system prompt and tool list of up to 8 recent loops in `$.store` (local to the machine).
 - Once Ollama answered a step, a second conversation request in that step is refused, not resent.
 - The `/model` picker rows need Node 22.18+ and are terminal only.
+- A routed loop needs at least 64K of context in Ollama: a subagent's first request was about 46K tokens (47 tools, instructions, brief). Ollama refuses a larger request with HTTP 400.
+- Engine facts found in the live test: a new subagent's first request already carries `thread` (it is sent whole, not rebuilt), and Claude Code puts `role: system` messages inside the conversation (folded into the top system prompt, since some chat templates refuse a later system message). Claude-only fields (`metadata`, `data_flow`, `diagnostics`, `context_management`) are dropped before a request goes to Ollama.

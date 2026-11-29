@@ -4,7 +4,7 @@ Owns: finished work and releases, newest first. Open work: [TASKS.md](TASKS.md).
 
 ## 2026-11-28
 
-- **0.6.1**: calls of the owner's `local-llm.ps1` helper through Bash show in `/team` as their own rows (`freellmapi` for `-Backend freellm`, `local-llm` otherwise): running while the call runs, then done or failed, with the model from the helper's banner line, `0 tok · free`, and no cost in the team total. When a new task starts, the last 5 finished helper rows stay; other finished runs are cleared as before.
+- **0.6.1**: calls of the owner's `local-llm.ps1` helper through Bash show in `/team` as their own rows (`freellmapi` for `-Backend freellm`, `local-llm` otherwise): running while the call runs, then done or failed, with the model from the helper's banner line, `0 tok · free`, and no cost in the team total. When a new task starts, the last 5 finished helper rows stay; other finished runs are cleared as before. Live test of Ollama routing fixed three things: a new subagent's first request was refused (it carries `thread` already), system messages inside the conversation broke Qwen's chat template, and Claude-only fields with account ids were sent to Ollama. Subagents now route end to end (checked with `llama3.1:8b` at 64K context).
 - **0.6.0**: Ollama routing. Modes Off (default), Subagents and Full; the `/ollama` command; an Ollama row and settings panel below the band (model picker, effort per role, context length, address, response speed, usage); routed agents show `Ollama <model>` in `/team` with no cost. Optional with Node 22.18+: `/model` picker rows and the Ollama app's default context. Rebuilt from scratch after studying how an existing mod behaves; no code copied.
 
 ## 2026-11-12

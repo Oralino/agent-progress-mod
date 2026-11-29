@@ -16,7 +16,7 @@ export type Body = {
   [k: string]: unknown
 }
 export type SystemBlock = { type?: string; text?: string; [k: string]: unknown }
-export type Message = { role: 'user' | 'assistant'; content: string | Block[] }
+export type Message = { role: 'user' | 'assistant' | 'system'; content: string | Block[] }
 export type Block = { type: string; id?: string; tool_use_id?: string; signature?: string; [k: string]: unknown }
 export type Tool = { name?: string; type?: string; input_schema?: unknown; allowed_domains?: unknown; blocked_domains?: unknown; [k: string]: unknown }
 
@@ -97,13 +97,39 @@ export type Shaped = { body: Body } | { error: string }
  * Turns the engine's body into what Ollama's Messages endpoint takes: our model, effort or
  * thinking, no billing block (it breaks Ollama's prefix cache), and only tools it can run.
  */
+const CLAUDE_ONLY_FIELDS = ['metadata', 'data_flow', 'diagnostics', 'context_management'] as const
+
+/** A message's text, blocks joined; non-text blocks are left out. Used to fold system messages. */
+function textOf(m: Message): string {
+  if (typeof m.content === 'string') return m.content
+  return m.content.map(b => (b.type === 'text' && typeof b.text === 'string' ? b.text : '')).filter(t => t !== '').join('\n\n')
+}
+
 export function shapeForOllama(body: Body, opts: { model: string; effort?: string; info: ModelInfo; isOllamaComBase: boolean }): Shaped {
   const out: Body = { ...body, model: wireModel(opts.model, opts.isOllamaComBase) }
   delete out.thread
 
   if (Array.isArray(out.system)) {
-    out.system = out.system.filter(b => !(typeof b.text === 'string' && b.text.startsWith(BILLING_PREFIX)))
+    // One plain string: Ollama makes each block its own system message, and some models'
+    // chat templates (Qwen's, for one) refuse a system message after the first.
+    out.system = out.system
+      .filter(b => !(typeof b.text === 'string' && b.text.startsWith(BILLING_PREFIX)))
+      .map(b => (typeof b.text === 'string' ? b.text : ''))
+      .filter(text => text !== '')
+      .join('\n\n')
   }
+
+  // Claude Code can put system messages inside the conversation; Ollama passes them on in place,
+  // and templates like Qwen's refuse a system message after the first. Fold them into the top one.
+  if (out.messages?.some(m => m.role === 'system')) {
+    const extra = out.messages.filter(m => m.role === 'system').map(textOf).filter(t => t !== '')
+    const top = typeof out.system === 'string' ? out.system : ''
+    out.system = [top, ...extra].filter(t => t !== '').join('\n\n')
+    out.messages = out.messages.filter(m => m.role !== 'system')
+  }
+
+  // Fields only Anthropic reads; they carry account and session ids Ollama has no use for.
+  for (const key of CLAUDE_ONLY_FIELDS) delete out[key]
 
   if (out.tools) {
     const tools: Tool[] = []

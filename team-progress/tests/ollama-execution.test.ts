@@ -145,7 +145,7 @@ test('the body for Ollama drops billing, server tools and Claude thinking, and s
   const out = shapeForOllama(body, { model: 'llama3.1:8b', info: INFO, isOllamaComBase: false })
   if ('error' in out) throw new Error(out.error)
   expect(out.body.model).toBe('llama3.1:8b')
-  expect(out.body.system).toEqual([{ type: 'text', text: 'You are Claude Code.' }])
+  expect(out.body.system).toBe('You are Claude Code.')
   expect(out.body.tools).toEqual([TOOL, { type: 'web_search_20250305', name: 'web_search' }])
   expect(out.body.thinking).toBe(undefined)
   expect(out.body.output_config).toBe(undefined)
@@ -337,4 +337,47 @@ test('a thread continuation is rebuilt from the last request and the transcript'
   expect(sent.messages?.length).toBe(3)
   expect(sent.thread).toBe(undefined)
   expect(sent.tools).toEqual([TOOL])
+})
+
+test("a new subagent's first request marked as a thread is sent whole, not rebuilt", async () => {
+  // The transcript holds only the brief; there is no reply yet to rebuild from.
+  const { $ } = services([{ role: 'user', content: [{ type: 'text', text: 'hi' }] }])
+  const { d, failures } = deps({})
+  const ex = makeExecution(d)
+  const calls: Call[] = []
+  await inStep($, ex, conversation({ thread: { type: 'continue' } }), calls, { agentId: 'w1' })
+  expect(failures).toEqual([])
+  expect(calls.length).toBe(1)
+  const sent = JSON.parse(calls[0]!.init!.body as string) as Body
+  expect(sent.model).toBe('llama3.1:8b')
+  expect(sent.thread).toBe(undefined)
+  expect(sent.messages?.length).toBe(1)
+})
+
+test('several system blocks reach Ollama as one system prompt', () => {
+  const body = conversation({ system: [BILLING, { type: 'text', text: 'One.' }, { type: 'text', text: 'Two.' }] })
+  const out = shapeForOllama(body, { model: 'qwen', info: { name: 'qwen', label: '', isCloud: false, efforts: [] }, isOllamaComBase: false })
+  if ('error' in out) throw new Error(out.error)
+  expect(out.body.system).toBe('One.\n\nTwo.')
+})
+
+test('system messages inside the conversation fold into the top system prompt, and Claude-only fields are dropped', () => {
+  const body = conversation({
+    system: [BILLING, { type: 'text', text: 'Top.' }],
+    messages: [
+      { role: 'user', content: [{ type: 'text', text: 'brief' }] },
+      { role: 'system', content: [{ type: 'text', text: 'Later rules.' }] },
+    ],
+    metadata: { user_id: 'x' },
+    data_flow: {},
+    diagnostics: {},
+    context_management: {},
+  })
+  const out = shapeForOllama(body, { model: 'qwen', info: { name: 'qwen', label: '', isCloud: false, efforts: [] }, isOllamaComBase: false })
+  if ('error' in out) throw new Error(out.error)
+  expect(out.body.system).toBe('Top.\n\nLater rules.')
+  expect(out.body.messages?.map(m => m.role)).toEqual(['user'])
+  expect(out.body.metadata).toBe(undefined)
+  expect(out.body.data_flow).toBe(undefined)
+  expect(out.body.context_management).toBe(undefined)
 })
