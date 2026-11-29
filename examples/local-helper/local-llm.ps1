@@ -230,7 +230,7 @@ try {
     $merged = ($parts | ForEach-Object -Begin { $i = 0 } -Process { $i++; "[part $i]`n$_" }) -join "`n`n"
     $answer = Invoke-Chat $be $system "Merge these partial answers into one answer to the same task ($instruction). Drop duplicates.`n`n$merged"
   }
-  if ($be.Kind -eq 'gateway') { Write-Output "[local-llm: gateway (cloud), model $($script:usedModel) chosen by the gateway,$($chunks.Count) chunk(s)$note; unverified; text left this PC]" }
+  if ($be.Kind -eq 'gateway') { Write-Output "[local-llm: gateway (cloud), model $($script:usedModel) chosen by the gateway, $($chunks.Count) chunk(s)$note; unverified; text left this PC]" }
   else { Write-Output "[local-llm: $($be.Model) via $($be.Kind), $($chunks.Count) chunk(s)$note; unverified, a small local model]" }
   # Review check, done in code: each finding's quoted line must exist in the file. A finding whose quote is on a
   # different line gets its number corrected; one whose quote exists nowhere is dropped as unsupported.
