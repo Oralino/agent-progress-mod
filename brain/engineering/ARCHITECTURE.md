@@ -72,9 +72,12 @@ The engine allows one hooks module per plugin and one unfiltered hook per event,
 | `request.ts` | pure: request classification, body shaping, continuation rebuild |
 | `execution.ts` | per-loop routes, the `http.fetch` redirect, replay guard, failures, tok/s |
 | `window.ts`, `activity.ts`, `command.ts` | context length and `CLAUDE_CODE_MAX_CONTEXT_TOKENS`; worker rows and usage; `/ollama` |
+| `lean.ts` | pure: which tools a subagent keeps (`leanKeep`), applied by `execution.ts` to every subagent request |
 | `ui.tsx`, `menu.tsx` | the Ollama row and settings panel, drawn by the band hook below the band |
 
 How a request is routed: Ollama serves an Anthropic-compatible `POST /v1/messages`, so nothing is translated. `turn.step` (conversation, once per turn) and `agent.spawn` (worker, once per life) take a route from the chat's prefs. `http.fetch` sees the engine's Messages call, finds its loop from the `x-claude-code-agent-id` header, leaves auxiliary calls (classifiers, side queries, summaries) on Claude, and points a routed call at `${base}/v1/messages` with the Ollama model and the effort (`output_config.effort`) or thinking on/off. The engine streams and parses the reply as usual. When the engine sends only new messages (a `thread` continuation), the whole request is rebuilt from the last request (in memory, or the template saved in `$.store`) plus the last reply. A routed failure is denied with a notice and logged once to the transcript; it never goes to Claude.
+
+Lean subagents: the same `http.fetch` hook trims the `tools` of every subagent request (native or routed). The kept set is fixed at the subagent's first request (`isOpeningRequest`), so its prompt cache holds; a subagent first seen mid-thread, the main loop, forks (from `agent.spawn` `subagentType: 'fork'`), auxiliary requests and lists under 16 tools are left alone. The engine offers no per-agent tool list (`tool.list` is session-wide), which is why this is done per request. `/team lean off` sets store key `lean:off`.
 
 `$.store` keys start with `ollama:` (see `STORE` in `types.ts`). Atoms: `ollamaView`, `ollamaActivity`, `ollamaWindow`.
 

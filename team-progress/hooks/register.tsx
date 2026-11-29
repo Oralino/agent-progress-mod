@@ -16,6 +16,7 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { AgentRun, Flow, Phase, PlannedTask, Tier } from '../types'
 import {
+  leanCommand,
   ollamaComplete,
   ollamaCompose,
   ollamaRow,
@@ -483,7 +484,7 @@ export const register: Register = (on, options) => {
       isDeferred: false,
     })
 
-    await $.command.register({ name: 'team', description: 'Show or hide the team panel of subagents' })
+    await $.command.register({ name: 'team', description: 'Show or hide the team panel of subagents', argumentHint: '[open | lean [on|off]]' })
 
     // Colors given in earlier sessions come back, so a type keeps its color.
     try {
@@ -571,6 +572,8 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => next(e))
 
   on('command.run', { command: 'team' }, async ($, e) => {
+    const words = e.args.trim().split(/\s+/)
+    if (words[0] === 'lean') return { text: await leanCommand($, words[1] ?? '') }
     const isOpen = await togglePane($, e.args.trim() === 'open')
     return { text: isOpen ? 'Team panel opened.' : 'Team panel closed.' }
   })

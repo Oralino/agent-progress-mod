@@ -28,6 +28,16 @@ unused color the first time it appears. Quick lookup agents (`Explore`, `Plan`) 
 
 ![Team panel: Plan keeps the same yellow on two runs, while general-purpose and claude-code-guide each have their own color](docs/panel-colors.png)
 
+## Lean subagents
+
+Claude Code gives every subagent the session's whole tool list, including app, UI and connector
+tools a subagent never uses. In one measured session those took about 25,000 tokens per subagent
+request. The mod leaves them out of subagent requests (to Claude or Ollama): a subagent keeps the
+working tools (Bash, Read, Edit, Write, Glob, Grep and the like) and any tool its brief names. The
+main conversation and forks are never changed, and agents with their own short `tools:` list are
+left as they are. It is on by default; `/team lean off` turns it off, `/team lean on` back on. The choice is made
+from a subagent's first brief: a tool asked for only in a later message to that subagent is not there.
+
 ## Ollama routing (optional)
 
 Run your subagents, or the whole conversation, on an Ollama model, local or Ollama Cloud. It is

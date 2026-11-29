@@ -10,6 +10,7 @@ Show, inside Claude Code, what the main session (the lead) and its subagents are
 
 - **Progress band above the prompt**: task title, optional tier (Trivial, Standard, Hard, Very hard), phase (Triage, Plan, Build, Review, QA, Commit), progress bar, done/total during Build and Review, percent, a Team button and a dismiss (✕).
 - **Team panel** (`/team` or the Team button): running, finished and planned subagents of the current task, each with agent type, model, self-reported steps, tokens, estimated cost and elapsed time; the lead's own tokens and cost; a collapsible Finished section. Opens by itself once per task when work is first delegated.
+- **Lean subagents** (0.7.0, on by default): subagent requests leave out app, UI and connector tools their brief does not name; main conversation, forks and short chosen tool lists untouched; `/team lean on|off`.
 - **Helper calls in /team** (0.6.1): a Bash call of the owner's `local-llm.ps1` helper shows as a row of its own (`freellmapi` for the free cloud gateway, `local-llm` for local models), with its model, `0 tok · free` and running/done/failed.
 - **Reporting tools**: `progress` (lead only) and `step` (subagents only).
 - **Agent colors**: every agent type has its own color, never shared, kept across runs and sessions.

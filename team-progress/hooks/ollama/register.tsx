@@ -437,6 +437,7 @@ export async function ollamaStart($: EngineInterface): Promise<void> {
       argumentHint: '[model [MODEL] | full | subagent | off | status | cleanup]',
     })
     await restoreWindow($) // a stale ownership from an earlier load
+    exec.isLeanOff = (await $.store.get(STORE.leanOff).catch(() => undefined)) === true
     const [prefs, base, speed] = await Promise.all([getPrefs($), getBase($), $.store.get(STORE.showSpeed).catch(() => undefined)])
     await update($, viewAtom, () => ({ ...INITIAL_VIEW, prefs, connection: { base, isConnected: false }, showSpeed: speed === true }))
     await update($, activityAtom, () => INITIAL_ACTIVITY)
@@ -444,6 +445,19 @@ export async function ollamaStart($: EngineInterface): Promise<void> {
   } catch {
     // The feature is optional; the session starts regardless.
   }
+}
+
+/** `/team lean [on|off]`: turns lean subagent requests on or off (saved across sessions); reports the state. */
+export async function leanCommand($: EngineInterface, arg: string): Promise<string> {
+  if (arg === 'on' || arg === 'off') {
+    exec.isLeanOff = arg === 'off'
+    await $.store.set(STORE.leanOff, exec.isLeanOff).catch(() => undefined)
+  } else if (arg !== '') {
+    return 'Usage: /team lean [on|off]'
+  }
+  return exec.isLeanOff
+    ? 'Lean subagents are off: subagents get every tool the session has.'
+    : 'Lean subagents are on: subagents leave out app, UI and connector tools their brief does not name. New subagents only.'
 }
 
 /** prompt.compose: tells the lead, when routing is on, that subagents run on Ollama so it leaves out `model`. */

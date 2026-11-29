@@ -5,6 +5,7 @@
 import type { EngineInterface, EventName, Hook } from 'claude-code'
 
 import { isOllamaCom } from './address'
+import { applyLean, briefOf, isOpeningRequest, leanDrop } from './lean'
 import {
   type Body,
   type Message,
@@ -51,11 +52,17 @@ export type ExecState = {
   shown: Map<string, { at: number; info: ModelInfo }>
   /** Set once a request was accepted by Ollama; only then can Claude-bound history hold unsigned thinking. */
   hasUsedOllama?: boolean
+  /** Per subagent: the tools it drops (lean.ts), fixed at its first request; null = left as it is. */
+  lean: Map<string, Set<string> | null>
+  /** Forks share their parent's prompt cache, so their tools are never trimmed. */
+  forks: Set<string>
+  /** The person turned lean subagent requests off (`/team lean off`). */
+  isLeanOff?: boolean
 }
 
 /** A fresh, empty state. */
 export function newExecState(): ExecState {
-  return { loops: new Map(), lastWhole: new Map(), templates: new Map(), shown: new Map() }
+  return { loops: new Map(), lastWhole: new Map(), templates: new Map(), shown: new Map(), lean: new Map(), forks: new Set() }
 }
 
 /** Runs an injected callback without letting its failure reach the engine. */
@@ -145,6 +152,26 @@ function isFirstRequest(body: Body, last: Body | undefined, history: Message[]):
   return !history.some(m => m.role === 'assistant')
 }
 
+const MAX_LEAN_LOOPS = 200
+
+/**
+ * The tools a subagent request drops, or undefined to send it as it is: the main conversation,
+ * forks, lean turned off, or a subagent first seen mid-thread (a list that changed under it would
+ * break its prompt cache). Fixed at the subagent's first request; used by fetchHook for Claude and Ollama.
+ */
+function leanFor(st: ExecState, loop: string, body: Body): Set<string> | undefined {
+  if (loop === MAIN || st.isLeanOff || st.forks.has(loop)) return undefined
+  if (st.lean.has(loop)) return st.lean.get(loop) ?? undefined
+  if (!isOpeningRequest(body)) return undefined
+  const drop = leanDrop(body.tools ?? [], briefOf(body))
+  if (st.lean.size >= MAX_LEAN_LOOPS) {
+    const oldest = st.lean.keys().next().value
+    if (oldest !== undefined) st.lean.delete(oldest)
+  }
+  st.lean.set(loop, drop)
+  return drop ?? undefined
+}
+
 /** Records a failed routed request once per step and answers the engine with a deny. */
 async function fail(deps: ExecutionDeps, $: EngineInterface, state: LoopState, agentId: string | undefined, message: string): Promise<Deny> {
   state.outcome = 'failed'
@@ -166,6 +193,7 @@ async function sendToOllama(
   loop: string,
   body: Body,
   next: Parameters<Hook<'http.fetch'>>[2],
+  keep?: Set<string>,
 ) {
   const { route } = state
   const agentId = loop === MAIN ? undefined : loop
@@ -193,7 +221,8 @@ async function sendToOllama(
   if ('error' in info) return fail(deps, $, state, agentId, `Ollama ${route.model}: ${info.error}`)
 
   const isCom = isOllamaCom(route.base)
-  const shaped = shapeForOllama(whole, { model: route.model, effort: route.effort, info, isOllamaComBase: isCom })
+  const lean = keep ? applyLean(whole, keep).body : whole
+  const shaped = shapeForOllama(lean, { model: route.model, effort: route.effort, info, isOllamaComBase: isCom })
   if ('error' in shaped) return fail(deps, $, state, agentId, `Ollama ${route.model}: ${shaped.error}`)
 
   const headers: Record<string, string> = { 'content-type': 'application/json', 'anthropic-version': '2023-06-01' }
@@ -242,6 +271,7 @@ async function fetchHook(deps: ExecutionDeps, st: ExecState, $: EngineInterface,
     const loop = header(headers, 'x-claude-code-agent-id') || MAIN
     const state = st.loops.get(loop)
     const isAux = isAuxiliary(headers, body)
+    const keep = isAux ? undefined : leanFor(st, loop, body)
 
     if (state && state.route.model && !isAux && sameModel(body.model, state.stepModel)) {
       isRouted = true
@@ -249,7 +279,7 @@ async function fetchHook(deps: ExecutionDeps, st: ExecState, $: EngineInterface,
       if (state.outcome === 'accepted' && isConversation(body)) {
         return { deny: `Ollama already answered this step; not sending the request again` }
       }
-      return await sendToOllama(deps, st, $, state, loop, body, next)
+      return await sendToOllama(deps, st, $, state, loop, body, next, keep)
     }
 
     if (!isAux && body.model && (!state || !state.route.model) && (await deps.isOllamaModel(body.model))) {
@@ -257,7 +287,9 @@ async function fetchHook(deps: ExecutionDeps, st: ExecState, $: EngineInterface,
     }
 
     // Unsigned thinking only comes from Ollama replies; leave other requests exactly as they are.
-    const cleaned = st.hasUsedOllama ? withoutUnsignedThinking(body) : { changed: false, body }
+    const thinned = st.hasUsedOllama ? withoutUnsignedThinking(body) : { changed: false, body }
+    const leaned = keep ? applyLean(thinned.body, keep) : { changed: false, body: thinned.body }
+    const cleaned = { changed: thinned.changed || leaned.changed, body: leaned.body }
     const out = cleaned.changed ? { ...e, init: { ...e.init, body: JSON.stringify(cleaned.body) } } : e
     const answer = await next(out)
     if (state && answer.value?.ok && body.thread === undefined && !isAux && isConversation(body)) {
@@ -319,6 +351,7 @@ async function* stepHook(deps: ExecutionDeps, st: ExecState, e: HookArgs<'turn.s
 async function spawnHook(deps: ExecutionDeps, st: ExecState, e: HookArgs<'agent.spawn'>[1], next: HookArgs<'agent.spawn'>[2]) {
   const result = await next(e)
   try {
+    if (result.agentId && e.subagentType === 'fork') st.forks.add(result.agentId)
     if (result.agentId && !st.loops.has(result.agentId)) {
       const route = await deps.routeFor(result.agentId)
       if (!st.loops.has(result.agentId)) {

@@ -1,8 +1,10 @@
 import { expect, test } from 'claude-code/testing'
 
 import { makeExecution } from '../hooks/ollama/execution'
+import { applyLean, leanDrop } from '../hooks/ollama/lean'
 import {
   type Body,
+  type Tool,
   failureText,
   isAuxiliary,
   isConversation,
@@ -380,4 +382,67 @@ test('system messages inside the conversation fold into the top system prompt, a
   expect(out.body.metadata).toBe(undefined)
   expect(out.body.data_flow).toBe(undefined)
   expect(out.body.context_management).toBe(undefined)
+})
+
+// ---- lean subagent requests ----
+
+function manyTools(extra: string[] = []): Tool[] {
+  const names = ['Bash', 'Read', 'Edit', 'Write', 'Glob', 'Grep', 'PowerShell', 'ToolSearch', 'SubagentHandback', 'Artifact', 'AskUserQuestion',
+    'mcp__team-progress__step', 'mcp__Claude_Browser__navigate', 'mcp__Claude_Browser__read_page', 'mcp__ccd_turn__wrap_up', 'mcp__visualize__show_widget', ...extra]
+  return names.map(name => ({ name, description: 'd', input_schema: { type: 'object' } }))
+}
+
+test('lean drops app, UI and connector tools the brief does not name, and keeps the working tools', () => {
+  const drop = leanDrop(manyTools(), 'Fix the login bug')
+  expect(drop && [...drop].sort()).toEqual(['Artifact', 'AskUserQuestion', 'mcp__Claude_Browser__navigate', 'mcp__Claude_Browser__read_page', 'mcp__ccd_turn__wrap_up', 'mcp__visualize__show_widget'])
+  const named = leanDrop(manyTools(), 'Check the page with mcp__Claude_Browser__navigate and use Artifact')
+  expect(named?.has('mcp__Claude_Browser__navigate')).toBe(false)
+  expect(named?.has('mcp__Claude_Browser__read_page')).toBe(false) // same connector
+  expect(named?.has('Artifact')).toBe(false)
+  expect(leanDrop(manyTools(), 'use mcp__Claude_Browser for it')?.has('mcp__Claude_Browser__read_page')).toBe(false) // connector named alone
+  expect(leanDrop(manyTools().slice(0, 5), 'x')).toBe(null) // a short, chosen list stays
+})
+
+test('lean never drops a tool that appears later, a forced tool, or the cache marker', () => {
+  const drop = new Set(['Artifact'])
+  const later = applyLean({ tools: [...manyTools(), { name: 'mcp__new__tool', input_schema: {} }] }, drop).body
+  expect(later.tools?.some(t => t.name === 'mcp__new__tool')).toBe(true)
+  expect(later.tools?.some(t => t.name === 'Artifact')).toBe(false)
+  const forced = applyLean({ tools: manyTools(), tool_choice: { type: 'tool', name: 'Artifact' } }, drop)
+  expect(forced.changed).toBe(false)
+  const tools = [{ name: 'Bash', input_schema: {} }, { name: 'Artifact', input_schema: {}, cache_control: { type: 'ephemeral' } }]
+  const moved = applyLean({ tools }, drop).body
+  expect(moved.tools).toEqual([{ name: 'Bash', input_schema: {}, cache_control: { type: 'ephemeral' } }])
+})
+
+test('a Claude subagent request is sent lean; the main conversation and forks are not', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({ model: '' }).d)
+  const calls: Call[] = []
+  await inStep($, ex, conversation({ tools: manyTools() }), calls, { agentId: 'w1' })
+  await inStep($, ex, conversation({ tools: manyTools() }), calls)
+  const worker = JSON.parse(calls[0]!.init!.body as string) as Body
+  expect(worker.tools?.some(t => t.name === 'Artifact')).toBe(false)
+  expect(worker.tools?.some(t => t.name === 'Bash')).toBe(true)
+  expect(calls[1]).toEqual(expect.objectContaining({ url: ENGINE_URL }))
+  expect((JSON.parse(calls[1]!.init!.body as string) as Body).tools?.length).toBe(manyTools().length)
+
+  const spawnNext = Object.assign(async () => ({ agentId: 'f1', model: 'claude-opus-5-5' }), { origin: { plugin: 'engine', tier: 'core' } })
+  await ex.spawn($ as never, { subagentType: 'fork', prompt: 'p', description: 'd' } as never, spawnNext as never)
+  const forkCalls: Call[] = []
+  await inStep($, ex, conversation({ tools: manyTools() }), forkCalls, { agentId: 'f1' })
+  expect((JSON.parse(forkCalls[0]!.init!.body as string) as Body).tools?.length).toBe(manyTools().length)
+})
+
+test('a subagent keeps the same tools on later requests, and one first seen mid-thread is left alone', async () => {
+  const { $ } = services()
+  const ex = makeExecution(deps({ model: '' }).d)
+  const calls: Call[] = []
+  await inStep($, ex, conversation({ tools: manyTools() }), calls, { agentId: 'w1' })
+  const later = conversation({ tools: manyTools(), messages: [{ role: 'user', content: 'a' }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }] })
+  await inStep($, ex, later, calls, { agentId: 'w1' })
+  await inStep($, ex, later, calls, { agentId: 'w2' })
+  const sent = calls.map(c => (JSON.parse(c.init!.body as string) as Body).tools?.length)
+  expect(sent[0]).toBe(sent[1])
+  expect(sent[2]).toBe(manyTools().length)
 })

@@ -124,6 +124,7 @@ export const STORE = {
   templateIndex: 'ollama:template-index',
   contextOverride: (base: string, model: string) => `ollama:context:${base}:${model}`,
   showSpeed: 'ollama:show-speed',
+  leanOff: 'lean:off',
 } as const
 
 /**
