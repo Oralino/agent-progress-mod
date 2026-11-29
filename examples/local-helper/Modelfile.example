@@ -1,0 +1,3 @@
+# Replace with a model you have: ollama list
+FROM your-model-name
+PARAMETER num_ctx 65536

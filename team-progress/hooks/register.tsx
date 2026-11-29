@@ -362,17 +362,17 @@ function mergeFlow(previous: Flow | null, input: Input): Flow {
 
 // ------------------------------------------------------------- helper calls
 
-export type HelperCall = { type: 'freellmapi' | 'local-llm'; task: string }
+export type HelperCall = { type: 'gateway' | 'local-llm'; task: string }
 
 /**
- * Recognises a Bash call of the owner's local-llm.ps1 helper, so the /team panel can list it
- * like a subagent. `-Backend freellm` is the free cloud gateway; any other backend is a local model.
+ * Recognises a Bash call of the local-llm.ps1 helper (examples/local-helper), so the /team panel can
+ * list it like a subagent. `-Backend gateway` is an OpenAI-compatible gateway; any other backend is a local model.
  */
 export function helperCall(command: string): HelperCall | null {
   if (!/local-llm\.ps1/i.test(command)) return null
   const backend = /-Backend\s+['"]?([\w-]+)/i.exec(command)?.[1]?.toLowerCase()
   const task = /-Task\s+['"]?([\w-]+)/i.exec(command)?.[1]?.toLowerCase() ?? 'ask'
-  return { type: backend === 'freellm' ? 'freellmapi' : 'local-llm', task }
+  return { type: backend === 'gateway' ? 'gateway' : 'local-llm', task }
 }
 
 /** The model the helper named in its banner line (`[local-llm: ... model <name> ...`), or ''. */
@@ -554,7 +554,7 @@ export const register: Register = (on, options) => {
     if (!helper) return next(e)
     const id = `helper:${e.tool_use_id}`
     try {
-      await editRun($, id, run => ({ ...run, agentId: undefined, type: helper.type, description: `${helper.type === 'freellmapi' ? 'FreeLLMAPI' : 'Local model'} ${helper.task}`, isHelper: true }))
+      await editRun($, id, run => ({ ...run, agentId: undefined, type: helper.type, description: `${helper.type === 'gateway' ? 'Gateway' : 'Local model'} ${helper.task}`, isHelper: true }))
       await rememberColors($, [helper.type])
       const at = await $.clock.now()
       await update($, nowAtom, () => at)

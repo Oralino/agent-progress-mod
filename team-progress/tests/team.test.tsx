@@ -224,18 +224,18 @@ test('the panel lists planned tasks and says when no subagents ran', async ($, o
   await ui.unmount()
 })
 
-const FREE = 'powershell -NoProfile -File ~/.claude/tools/local-llm.ps1 -Task review -File d.diff -Backend freellm'
+const GATEWAY = 'powershell -NoProfile -File ~/.claude/tools/local-llm.ps1 -Task review -File d.diff -Backend gateway'
 
 test('a helper script call is recognised by its backend and task', () => {
-  expect(helperCall(FREE)).toEqual({ type: 'freellmapi', task: 'review' })
+  expect(helperCall(GATEWAY)).toEqual({ type: 'gateway', task: 'review' })
   expect(helperCall('powershell -File local-llm.ps1 -Task summarize -File a.log')).toEqual({ type: 'local-llm', task: 'summarize' })
-  expect(helperCall('powershell -File local-llm.ps1 -Task ask -Backend "lmstudio"')?.type).toBe('local-llm')
+  expect(helperCall('powershell -File local-llm.ps1 -Task ask -Backend "local-api"')?.type).toBe('local-llm')
   expect(helperCall('npm test')).toBe(null)
 })
 
 test('the helper model comes from its banner line, and the outcome from the call result', () => {
-  const out = '[local-llm: freellm free cloud tier, model qwen3-coder chosen by the router, 2.1 s]\nanswer'
-  expect(helperModel(out)).toBe('qwen3-coder')
+  const out = '[local-llm: gateway (cloud), model model-a chosen by the gateway, 1 chunk(s); unverified; text left this PC]\nanswer'
+  expect(helperModel(out)).toBe('model-a')
   expect(helperModel('no banner')).toBe('')
   expect(helperOutcome({ result: { stdout: out, stderr: '', interrupted: false } }).status).toBe('done')
   expect(helperOutcome({ result: { stdout: '', stderr: 'exit 2', interrupted: false }, isError: true }).status).toBe('failed')
@@ -244,15 +244,15 @@ test('the helper model comes from its banner line, and the outcome from the call
   expect(helperOutcome({ result: { stdout: '', stderr: '', interrupted: false, backgroundTaskId: 'b1' } }).note).toBe('in background')
 })
 
-test('a free helper call shows in /team as a finished, free row', async ($, on) => {
+test('a gateway helper call shows in /team as a finished, free row', async ($, on) => {
   engine(on)
-  on('tool.call', () => ({ result: { stdout: '[local-llm: freellm free cloud tier, model gemma-4 chosen by the router]\nok', stderr: '', interrupted: false } }))
+  on('tool.call', () => ({ result: { stdout: '[local-llm: gateway (cloud), model model-b chosen by the gateway, 1 chunk(s)]\nok', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call({ tool: 'Bash', command: FREE } as never)
+  await $.tool.call({ tool: 'Bash', command: GATEWAY } as never)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
-  expect((await ui.find({ type: 'Text', text: /FreeLLMAPI review/ }))?.text).toContain('FreeLLMAPI review')
-  expect((await ui.find({ type: 'Text', text: /gemma-4/ }))?.text).toContain('freellmapi')
+  expect((await ui.find({ type: 'Text', text: /Gateway review/ }))?.text).toContain('Gateway review')
+  expect((await ui.find({ type: 'Text', text: /model-b/ }))?.text).toContain('gateway')
   expect((await ui.find({ type: 'Text', text: /0 tok · free/ }))?.text).toContain('free')
   await ui.unmount()
 })
@@ -261,7 +261,7 @@ test('a failed helper call shows as failed', async ($, on) => {
   engine(on)
   on('tool.call', () => ({ result: { stdout: '', stderr: 'unreachable', interrupted: false }, isError: true }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
-  await $.tool.call({ tool: 'Bash', command: FREE } as never)
+  await $.tool.call({ tool: 'Bash', command: GATEWAY } as never)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
   expect((await ui.find({ type: 'Text', text: /✗/ }))?.text).toContain('✗')
@@ -270,14 +270,14 @@ test('a failed helper call shows as failed', async ($, on) => {
 
 test('a finished helper row stays when the lead starts a new task', async ($, on) => {
   engine(on)
-  on('tool.call', () => ({ result: { stdout: '[local-llm: freellm, model gemma-4]\nok', stderr: '', interrupted: false } }))
+  on('tool.call', () => ({ result: { stdout: '[local-llm: gateway (cloud), model model-b]\nok', stderr: '', interrupted: false } }))
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await $.tool.call({ tool: 'mcp__team-progress__progress', title: 'First task', phase: 'build' } as never)
-  await $.tool.call({ tool: 'Bash', command: FREE } as never)
+  await $.tool.call({ tool: 'Bash', command: GATEWAY } as never)
   await $.tool.call({ tool: 'mcp__team-progress__progress', title: 'Second task', phase: 'build' } as never)
 
   const ui = await $.ui.mount({ ...PANE, surface: 'terminal' } as never)
-  expect((await ui.find({ type: 'Text', text: /FreeLLMAPI review/ }))?.text).toContain('FreeLLMAPI review')
+  expect((await ui.find({ type: 'Text', text: /Gateway review/ }))?.text).toContain('Gateway review')
   await ui.unmount()
 })
 

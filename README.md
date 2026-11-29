@@ -81,6 +81,90 @@ Run `/ollama cleanup` before uninstalling to remove them.
 
 Ollama routing stays inactive when Claude Code was started by Ollama's own launcher.
 
+## Local and cloud helpers (optional)
+
+[`examples/local-helper/`](examples/local-helper/) holds three files for handing bulk text work
+(long logs, documents, diff reviews, first drafts) to a cheaper model instead of Claude. They are
+examples you copy, not part of the mod, and the mod works without them.
+
+| File | What it is |
+|---|---|
+| `local-llm.ps1` | A PowerShell script the lead runs through Bash. It sends a file to a model and prints a short answer. Tasks: `summarize`, `extract`, `classify`, `ask`, `review`, `research`, `generate`. Backends: `ollama`, `local-api` (a local OpenAI-compatible server on port 1234 or 1235), `gateway` (any OpenAI-compatible gateway), or `auto` (the two local ones, in that order). The header of the script documents every option. |
+| `ollama-worker.md` | An agent definition with `model: ollama`: a read-only text worker for summaries and drafts. |
+| `Modelfile.example` | Makes an Ollama model with a 64K context window. |
+
+What the script does on its own:
+
+- **Logs** (`*.log`, or `-Log`): lines are grouped into templates and counted in code, so the
+  counts in the answer are exact; the model only describes them.
+- **review**: the code goes out with line numbers, each finding must quote its line, and the script
+  checks the quote against the file, fixing wrong line numbers and dropping findings whose code does not exist.
+- **research**: with `-Backend gateway` it calls the gateway's `POST /v1/search` and answers from
+  the results with their URLs. `-NoSearch` answers from the model's own knowledge.
+- **generate**: writes a new file only. It refuses to overwrite without `-Force`, refuses `.env`,
+  credential and key file names and the `~/.claude` folder, refuses a cut-off answer, scans the result for
+  secrets and checks `.py` and `.json` syntax.
+- Exit codes: 0 ok, 2 no server reachable, 3 failure, 4 refused because the text looks like it holds a secret.
+  On a gateway, a 5xx or a timeout is retried once.
+
+### Install
+
+1. Copy the script and the agent:
+
+   ```powershell
+   Copy-Item examples\local-helper\local-llm.ps1 "$HOME\.claude\tools\"
+   ```
+
+   ```powershell
+   Copy-Item examples\local-helper\ollama-worker.md "$HOME\.claude\agents\"
+   ```
+
+   (If `~/.claude/tools` does not exist yet: `New-Item -ItemType Directory "$HOME\.claude	ools"`.)
+2. For Ollama: pull a model that supports tools, set its name on the `FROM` line of
+   `Modelfile.example`, and build a 64K copy:
+
+   ```powershell
+   ollama create my-model-64k -f examples\local-helper\Modelfile.example
+   ```
+
+3. For the agent, save that model in this mod: `/ollama model my-model-64k`. `model: ollama` in an
+   agent definition needs this mod; it means the model saved with `/ollama model NAME`.
+4. For a gateway, set `LLM_GATEWAY_URL` (the base URL, without `/v1`) and `LLM_GATEWAY_KEY` in your environment.
+5. Try it:
+
+   ```powershell
+   powershell -NoProfile -File "$HOME\.claude\tools\local-llm.ps1" -Task summarize -File README.md -Backend ollama -Model my-model-64k
+   ```
+
+   Without `-Model`, the script uses the first model `ollama list` shows. Its script-side context
+   is `-NumCtx 16384` per request unless you raise it.
+
+Then tell the lead when to use it, for example in your `CLAUDE.md`: "for logs or documents over
+about 10k tokens, run `local-llm.ps1 -Task summarize` and read its answer instead of the file".
+
+### Limits
+
+- Small models are rough helpers. In our tests an 8B model run as the `ollama-worker` agent
+  made no tool calls and wrote no report; a 27B model at 64K context read the file and answered correctly.
+  The agent needs a model that can use tools; the script does not (it makes plain chat calls).
+- Every answer is unverified. The review line check catches wrong line numbers and invented code,
+  not wrong reasoning: read each finding before acting on it.
+- `generate` creates files and never edits them; read and run the result before trusting it.
+
+### Privacy
+
+`ollama` and `local-api` keep the text on your PC. `-Backend gateway` sends the text and your
+prompt to the gateway, and from there off the PC if it forwards to cloud models; `auto` never picks it.
+Before sending to a gateway the script refuses text that looks like it holds keys, tokens, passwords or
+private keys (exit 4), but that check is a pattern match, not a guarantee.
+
+### In the /team panel
+
+A Bash call of `local-llm.ps1` shows in `/team` as its own row while it runs, then done or failed,
+with the model named in the script's first output line and no Claude tokens: `gateway` for
+`-Backend gateway` (e.g. "Gateway review"), `local-llm` for any other backend ("Local model summarize").
+The last 5 finished helper rows stay when a new task starts.
+
 ## Install
 
 In a Claude Code session:
